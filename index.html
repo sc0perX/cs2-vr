@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>CS2 VR — Dust II</title>
+<style>
+  :root{
+    --bg:#080a0b;
+    --panel:rgba(10, 13, 14, .88);
+    --panel-2:rgba(16, 20, 21, .94);
+    --line:rgba(214, 178, 118, .22);
+    --line-strong:rgba(214, 178, 118, .45);
+    --sand:#d9b57c;
+    --sand-2:#f0cf9a;
+    --accent:#ff9e2c;
+    --accent-2:#ffd27a;
+    --danger:#ff4d4d;
+    --ok:#65e08a;
+    --ct:#6ea8ff;
+    --t:#f2b155;
+    --text:#f2ece2;
+    --muted:#9b948a;
+  }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0; overflow:hidden; background:var(--bg); color:var(--text);
+    font-family:"Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent;
+  }
+  #app{ position:fixed; inset:0; }
+  #app canvas{ display:block; width:100%; height:100%; }
+  .hidden{ display:none !important; }
+  button{ font:inherit; }
+
+  /* ================= HUD ================= */
+  #hud{ position:fixed; inset:0; pointer-events:none; z-index:5; }
+  #hud.hidden{ display:none; }
+
+  #hud-top{
+    position:absolute; top:max(14px, env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+    display:flex; flex-direction:column; align-items:center; gap:6px;
+  }
+  .scoreboard{
+    display:flex; align-items:stretch; gap:0; border:1px solid var(--line);
+    background:linear-gradient(180deg, rgba(12,15,16,.9), rgba(8,10,11,.9));
+    border-radius:10px; overflow:hidden; backdrop-filter:blur(8px);
+    box-shadow:0 8px 30px rgba(0,0,0,.45);
+  }
+  .sb-team{ display:flex; align-items:center; gap:9px; padding:7px 14px; font-weight:800; font-size:13px; letter-spacing:.08em; }
+  .sb-team.t{ color:var(--t); }
+  .sb-team.ct{ color:var(--ct); }
+  .sb-team b{ font-size:19px; color:#fff; font-weight:800; letter-spacing:0; }
+  .sb-mid{ display:flex; align-items:center; padding:0 13px; border-left:1px solid var(--line); border-right:1px solid var(--line); color:var(--muted); font:600 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.14em; }
+  #enemy-count{
+    font:600 10.5px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.14em;
+    color:var(--muted); text-transform:uppercase; text-shadow:0 1px 4px #000;
+  }
+
+  #hp-block{
+    position:absolute; left:max(18px, env(safe-area-inset-left)); bottom:max(16px, env(safe-area-inset-bottom));
+    display:flex; align-items:flex-end; gap:16px;
+    padding:12px 16px; border:1px solid var(--line); border-left:2px solid var(--accent);
+    border-radius:12px; background:rgba(8,11,12,.62); backdrop-filter:blur(8px);
+    text-shadow:0 2px 10px #000;
+  }
+  .stat-label{ font:700 9.5px/1.1 ui-monospace, Consolas, monospace; letter-spacing:.22em; color:var(--muted); text-transform:uppercase; margin-bottom:3px; }
+  #hp{ font-size:34px; font-weight:800; line-height:.95; color:#fff; }
+  #hp.low{ color:var(--danger); animation:pulse 1s infinite; }
+  #armor{ font-size:20px; font-weight:700; color:#bfd4e2; line-height:1; }
+  #armor-wrap .stat-label{ margin-top:2px; }
+  @keyframes pulse{ 50%{ opacity:.55; } }
+
+  #ammo-block{
+    position:absolute; right:max(18px, env(safe-area-inset-right)); bottom:max(16px, env(safe-area-inset-bottom));
+    text-align:right; padding:10px 16px; border:1px solid var(--line); border-right:2px solid var(--accent);
+    border-radius:12px; background:rgba(8,11,12,.62); backdrop-filter:blur(8px);
+    min-width:190px; text-shadow:0 2px 10px #000;
+  }
+  #weapon-name{ font:700 10.5px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.18em; color:var(--sand-2); text-transform:uppercase; }
+  #ammo-line{ display:flex; align-items:baseline; justify-content:flex-end; gap:6px; }
+  #ammo{ font-size:38px; font-weight:800; line-height:1.05; }
+  #ammo-reserve{ font-size:17px; font-weight:700; color:var(--muted); }
+  #ammo.reload{ color:var(--accent); font-size:20px; letter-spacing:.12em; }
+
+  #crosshair{
+    position:absolute; left:50%; top:50%; width:26px; height:26px; transform:translate(-50%,-50%);
+    opacity:0; transition:opacity .2s;
+  }
+  body.locked #crosshair{ opacity:1; }
+  #crosshair i{ position:absolute; background:#e9f7e9; box-shadow:0 0 3px rgba(0,0,0,.9); }
+  #crosshair i:nth-child(1){ left:50%; top:0; width:2px; height:8px; margin-left:-1px; }
+  #crosshair i:nth-child(2){ left:50%; bottom:0; width:2px; height:8px; margin-left:-1px; }
+  #crosshair i:nth-child(3){ top:50%; left:0; height:2px; width:8px; margin-top:-1px; }
+  #crosshair i:nth-child(4){ top:50%; right:0; height:2px; width:8px; margin-top:-1px; }
+  #crosshair i:nth-child(5){ left:50%; top:50%; width:3px; height:3px; margin:-1.5px 0 0 -1.5px; border-radius:50%; background:var(--accent); }
+  #crosshair.hit i{ background:#ff5b5b; }
+
+  #hitmarker{
+    position:absolute; left:50%; top:50%; width:44px; height:44px; transform:translate(-50%,-50%) rotate(45deg);
+    opacity:0; pointer-events:none;
+  }
+  #hitmarker.show{ animation:hm .28s ease-out; }
+  #hitmarker i{ position:absolute; background:#fff; }
+  #hitmarker i:nth-child(1){ left:50%; top:0; width:2px; height:12px; margin-left:-1px; }
+  #hitmarker i:nth-child(2){ left:50%; bottom:0; width:2px; height:12px; margin-left:-1px; }
+  #hitmarker i:nth-child(3){ top:50%; left:0; height:2px; width:12px; margin-top:-1px; }
+  #hitmarker i:nth-child(4){ top:50%; right:0; height:2px; width:12px; margin-top:-1px; }
+  #hitmarker.head i{ background:var(--accent); }
+  @keyframes hm{ 0%{ opacity:1; transform:translate(-50%,-50%) rotate(45deg) scale(1.25); } 100%{ opacity:0; transform:translate(-50%,-50%) rotate(45deg) scale(.85); } }
+
+  #killfeed{
+    position:absolute; top:max(76px, calc(env(safe-area-inset-top) + 76px)); right:max(18px, env(safe-area-inset-right));
+    display:flex; flex-direction:column; align-items:flex-end; gap:5px;
+  }
+  .kf{
+    display:flex; align-items:center; gap:8px; padding:5px 10px; border-radius:7px;
+    background:rgba(8,11,12,.72); border:1px solid rgba(255,255,255,.07);
+    font-size:12px; font-weight:600; animation:kfIn .18s ease-out; backdrop-filter:blur(4px);
+  }
+  .kf .me{ color:var(--sand-2); }
+  .kf .victim{ color:var(--ct); }
+  .kf .hs{ color:var(--accent); font-size:11px; }
+  .kf.out{ opacity:0; transition:opacity .4s; }
+  @keyframes kfIn{ from{ transform:translateX(12px); opacity:0; } }
+
+  #toast{
+    position:absolute; left:50%; bottom:16%; transform:translate(-50%, 8px);
+    padding:10px 18px; border-radius:10px; border:1px solid var(--line-strong);
+    background:rgba(10,13,14,.9); color:var(--sand-2); font-size:13px; font-weight:600;
+    opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; white-space:nowrap;
+    box-shadow:0 10px 30px rgba(0,0,0,.5);
+  }
+  #toast.show{ opacity:1; transform:translate(-50%, 0); }
+
+  #damage-flash{
+    position:fixed; inset:0; z-index:4; pointer-events:none; opacity:0;
+    background:radial-gradient(ellipse at center, transparent 35%, rgba(190, 10, 10, .55) 100%);
+    transition:opacity .18s ease-out;
+  }
+  #damage-flash.show{ opacity:1; transition:opacity .04s; }
+
+  #dev-hint{
+    position:absolute; left:50%; top:max(82px, calc(env(safe-area-inset-top) + 82px));
+    transform:translateX(-50%);
+    font:700 9.5px/1 ui-monospace, Consolas, monospace; letter-spacing:.2em; color:var(--accent);
+    opacity:.85; text-shadow:0 1px 6px #000;
+  }
+  #fps{
+    position:absolute; left:max(18px, env(safe-area-inset-left)); top:max(18px, env(safe-area-inset-top));
+    font:600 10.5px/1.3 ui-monospace, Consolas, monospace; color:var(--muted);
+    background:rgba(8,11,12,.6); border:1px solid rgba(255,255,255,.07); border-radius:7px;
+    padding:5px 8px; white-space:pre;
+  }
+
+  /* ================= Стартовое меню ================= */
+  #overlay{
+    position:fixed; inset:0; z-index:30; display:grid; place-items:center; padding:22px;
+    background:
+      linear-gradient(180deg, rgba(4,6,7,.35), rgba(4,6,7,.82) 70%),
+      radial-gradient(1000px 620px at 72% 18%, rgba(255, 158, 44, .11), transparent 60%);
+    backdrop-filter:blur(3px);
+    transition:opacity .3s ease, visibility .3s;
+    overflow:auto;
+  }
+  #overlay.closed{ opacity:0; visibility:hidden; pointer-events:none; }
+
+  .card{
+    width:min(660px, 100%);
+    padding:30px 32px 26px;
+    border-radius:18px;
+    border:1px solid var(--line);
+    background:linear-gradient(165deg, rgba(20,24,25,.95), rgba(8,10,11,.97));
+    box-shadow:0 40px 120px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.06);
+    position:relative;
+  }
+  .card::before{
+    content:""; position:absolute; inset:0; border-radius:18px; pointer-events:none;
+    background:linear-gradient(115deg, transparent 35%, rgba(255,158,44,.05) 50%, transparent 65%);
+  }
+  .brand{ display:flex; align-items:center; gap:10px; font:700 10.5px/1 ui-monospace, Consolas, monospace; letter-spacing:.26em; color:var(--sand); text-transform:uppercase; }
+  .brand .dot{ width:6px; height:6px; border-radius:50%; background:var(--accent); box-shadow:0 0 12px var(--accent); }
+  h1{
+    margin:14px 0 8px; font-size:clamp(38px, 8vw, 58px); line-height:.92; letter-spacing:-.03em;
+    font-weight:900; text-transform:uppercase;
+  }
+  h1 span{ color:var(--accent); text-shadow:0 0 40px rgba(255,158,44,.35); }
+  h1 small{ display:block; font-size:13px; letter-spacing:.34em; color:var(--muted); font-weight:700; margin-top:10px; }
+  .lead{ margin:12px 0 22px; color:#b7ada0; font-size:13.5px; line-height:1.6; max-width:52ch; }
+  .lead b{ color:var(--sand-2); font-weight:600; }
+
+  .actions{ display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+  .btn{
+    cursor:pointer; border-radius:10px; border:1px solid transparent; padding:13px 22px;
+    font-weight:800; font-size:13.5px; letter-spacing:.03em; transition:transform .12s, box-shadow .2s, background .2s, opacity .2s;
+    display:inline-flex; align-items:center; gap:9px;
+  }
+  .btn:active{ transform:translateY(1px); }
+  .btn.primary{
+    color:#241403; background:linear-gradient(120deg, var(--accent-2), var(--accent) 55%, #ff7d1f);
+    box-shadow:0 8px 32px rgba(255,158,44,.28);
+  }
+  .btn.primary:hover{ box-shadow:0 10px 40px rgba(255,158,44,.42); }
+  .btn.ghost{ color:#e9e0d2; background:rgba(255,255,255,.045); border-color:rgba(220,200,170,.2); }
+  .btn.ghost:hover:not(:disabled){ background:rgba(255,255,255,.08); }
+  .btn.small{ padding:9px 14px; font-size:12px; }
+  .btn.danger{ color:#ffd9d9; background:rgba(255,77,77,.12); border-color:rgba(255,77,77,.3); }
+  .btn:disabled{ opacity:.4; cursor:not-allowed; }
+  .btn .k{ font:700 10px/1 ui-monospace, Consolas, monospace; padding:3px 5px; border-radius:4px; background:rgba(0,0,0,.22); color:inherit; opacity:.7; }
+
+  .meta-row{ display:flex; align-items:center; gap:12px; flex-wrap:wrap; color:var(--muted); font-size:11.5px; }
+  .meta-row .sep{ width:1px; height:12px; background:rgba(255,255,255,.1); }
+  .pill{ padding:4px 8px; border:1px solid rgba(255,255,255,.1); border-radius:999px; font:600 9.5px/1 ui-monospace, Consolas, monospace; letter-spacing:.12em; color:#bfb5a6; }
+
+  .panel{ display:none; margin-top:18px; border-top:1px solid rgba(255,255,255,.08); padding-top:18px; }
+  .panel.active{ display:block; animation:panelIn .2s ease; }
+  @keyframes panelIn{ from{ opacity:0; transform:translateY(-4px); } }
+
+  .field-row{ display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:14px; }
+  .field-row label{ font-size:12.5px; color:#cfc5b6; font-weight:600; }
+  .field-row .val{ font:700 11px/1 ui-monospace, Consolas, monospace; color:var(--sand-2); min-width:48px; text-align:right; }
+  input[type=range]{ -webkit-appearance:none; appearance:none; width:210px; height:4px; border-radius:2px; background:rgba(255,255,255,.14); outline:none; }
+  input[type=range]::-webkit-slider-thumb{ -webkit-appearance:none; width:16px; height:16px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 4px rgba(255,158,44,.16); cursor:pointer; }
+  input[type=range]::-moz-range-thumb{ width:16px; height:16px; border:none; border-radius:50%; background:var(--accent); cursor:pointer; }
+  .check{ display:flex; align-items:center; gap:9px; font-size:12.5px; color:#cfc5b6; cursor:pointer; }
+  .check input{ accent-color:var(--accent); width:16px; height:16px; cursor:pointer; }
+
+  .pw-wrap{ display:flex; gap:8px; margin-top:14px; }
+  .pw-wrap input{
+    flex:1; min-width:0; padding:12px 14px; border-radius:9px; border:1px solid rgba(255,255,255,.16);
+    background:rgba(0,0,0,.35); color:var(--text); font:700 18px/1 ui-monospace, Consolas, monospace; letter-spacing:.35em;
+    outline:none;
+  }
+  .pw-wrap input:focus{ border-color:var(--line-strong); box-shadow:0 0 0 3px rgba(255,158,44,.1); }
+  .err{ color:#ff7b7b; font-size:11.5px; margin-top:8px; min-height:14px; }
+
+  .keys{
+    display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:7px 14px;
+    margin-top:16px; padding-top:14px; border-top:1px solid rgba(255,255,255,.07);
+    color:var(--muted); font-size:11px;
+  }
+  .keys span{ display:flex; align-items:center; gap:7px; min-width:0; white-space:nowrap; }
+  kbd{
+    display:inline-block; padding:3px 6px; border-radius:5px; border:1px solid rgba(200,180,150,.2);
+    background:rgba(255,255,255,.05); color:#e6ddcd; font:700 9.5px/1.1 ui-monospace, Consolas, monospace;
+    letter-spacing:.02em; white-space:nowrap;
+  }
+  .note{ margin:14px 0 0; color:#7f796f; font-size:10.5px; line-height:1.6; }
+  .note b{ color:var(--sand); font-weight:600; }
+
+  /* ================= DEV PANEL / PAUSE ================= */
+  #devpanel, #pause{
+    position:fixed; inset:0; z-index:40; display:grid; place-items:center; padding:22px;
+    background:rgba(3,5,6,.68); backdrop-filter:blur(8px);
+  }
+  .modal{
+    width:min(560px,100%); border-radius:16px; border:1px solid var(--line);
+    background:linear-gradient(165deg, rgba(22,26,27,.98), rgba(9,11,12,.99));
+    box-shadow:0 30px 100px rgba(0,0,0,.8); padding:24px 26px;
+  }
+  .modal h2{ margin:0 0 4px; font-size:22px; letter-spacing:.02em; }
+  .modal h2 span{ color:var(--accent); }
+  .modal .sub{ margin:0 0 18px; color:var(--muted); font-size:11.5px; letter-spacing:.06em; }
+  .dev-grid{ display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; }
+  .dev-toggle{
+    text-align:left; padding:10px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.03); color:#cbc2b4;
+    font-size:12px; font-weight:600; display:flex; justify-content:space-between; gap:8px;
+  }
+  .dev-toggle:hover{ background:rgba(255,255,255,.06); }
+  .dev-toggle.on{ border-color:rgba(255,158,44,.45); background:rgba(255,158,44,.12); color:var(--sand-2); }
+  .dev-toggle .st{ font:700 9px/1 ui-monospace, Consolas, monospace; letter-spacing:.1em; opacity:.8; align-self:center; }
+  .dev-actions{ display:grid; grid-template-columns:repeat(3,1fr); gap:7px; }
+  .dev-actions .btn{ justify-content:center; padding:9px 8px; font-size:11px; }
+  .modal .close-row{ display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  .dev-pass{ color:var(--muted); font-size:11px; margin-top:10px; }
+
+  body.xr #overlay, body.xr #pause, body.xr #devpanel,
+  body.xr #hud, body.xr #damage-flash, body.xr #crosshair{ display:none !important; }
+
+  @media (max-width: 620px){
+    .card{ padding:24px 20px 20px; }
+    .keys{ grid-template-columns:1fr 1fr; }
+    #ammo-block{ min-width:150px; }
+    #hp{ font-size:28px; }
+    #ammo{ font-size:30px; }
+  }
+</style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <!-- ================= ИГРОВОЙ HUD ================= -->
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div class="scoreboard">
+        <div class="sb-team t">T <b id="score-kills">0</b></div>
+        <div class="sb-mid">DUST II</div>
+        <div class="sb-team ct"><b id="score-deaths">0</b> CT</div>
+      </div>
+      <div id="enemy-count">Противников: 5</div>
+    </div>
+
+    <div id="hp-block">
+      <div>
+        <div class="stat-label">Здоровье</div>
+        <div id="hp">100</div>
+      </div>
+      <div id="armor-wrap">
+        <div class="stat-label">Броня</div>
+        <div id="armor">0</div>
+      </div>
+    </div>
+
+    <div id="ammo-block">
+      <div id="weapon-name">P2000</div>
+      <div id="ammo-line"><span id="ammo">13</span><span id="ammo-reserve">/ 52</span></div>
+    </div>
+
+    <div id="crosshair"><i></i><i></i><i></i><i></i><i></i></div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="killfeed"></div>
+    <div id="toast"></div>
+    <div id="dev-hint" class="hidden">РЕЖИМ РАЗРАБОТЧИКА · F</div>
+    <div id="fps" class="hidden"></div>
+  </div>
+
+  <div id="damage-flash"></div>
+
+  <!-- ================= СТАРТОВОЕ МЕНЮ ================= -->
+  <div id="overlay">
+    <div class="card">
+      <div class="brand"><span class="dot"></span> WebXR · Dust II · standalone</div>
+      <h1>CS2 <span>VR</span><small>Операция «Песчаная буря»</small></h1>
+      <p class="lead">
+        Тактический шутер в шлеме: <b>de_dust2</b>, два ствола, боты и режим разработчика.
+        Работает автономно в <b>Pico 4</b> прямо в браузере — без компьютера и проводов.
+      </p>
+
+      <div class="actions">
+        <button id="btn-play" class="btn primary">Играть на компьютере</button>
+        <button id="btn-vr" class="btn ghost">Войти в VR</button>
+        <button id="btn-dev" class="btn ghost small">Режим разработчика</button>
+        <button id="btn-settings" class="btn ghost small">Настройки</button>
+      </div>
+
+      <div class="meta-row">
+        <span class="pill" id="xr-status">ПРОВЕРКА VR…</span>
+        <span class="sep"></span>
+        <span>Pico 4 · Quest · Wolvic · Desktop</span>
+      </div>
+
+      <!-- Настройки -->
+      <div class="panel" id="panel-settings">
+        <div class="field-row">
+          <label for="opt-sens">Чувствительность мыши</label>
+          <div style="display:flex;align-items:center;gap:12px">
+            <input id="opt-sens" type="range" min="0.2" max="3" step="0.05" value="1" />
+            <span class="val" id="val-sens">1.00</span>
+          </div>
+        </div>
+        <div class="field-row">
+          <label for="opt-vol">Громкость</label>
+          <div style="display:flex;align-items:center;gap:12px">
+            <input id="opt-vol" type="range" min="0" max="1" step="0.02" value="0.8" />
+            <span class="val" id="val-vol">80%</span>
+          </div>
+        </div>
+        <div class="field-row">
+          <label for="opt-snap">Поворот в VR</label>
+          <label class="check"><input id="opt-snap" type="checkbox" checked /> Шагами по 45°</label>
+        </div>
+        <div class="field-row">
+          <label for="opt-shadows">Тени</label>
+          <label class="check"><input id="opt-shadows" type="checkbox" checked /> Включены</label>
+        </div>
+        <div class="note">Чувствительность применяется в плоском режиме. В VR поворот — правым стиком.</div>
+      </div>
+
+      <!-- Пароль разработчика (в панели, см. ниже) -->
+
+      <div class="keys">
+        <span><kbd>WASD</kbd> ходьба</span>
+        <span><kbd>ЛКМ</kbd> огонь</span>
+        <span><kbd>R</kbd> перезарядка</span>
+        <span><kbd>Shift</kbd> бег</span>
+        <span><kbd>1</kbd><kbd>2</kbd> оружие</span>
+        <span><kbd>Space</kbd> прыжок</span>
+        <span><kbd>Esc</kbd> пауза</span>
+        <span><kbd>F</kbd> dev-панель</span>
+        <span><kbd>P</kbd> FPS в dev</span>
+      </div>
+
+      <p class="note">
+        В шлеме: левый стик — ходьба, правый — поворот, <b>trigger</b> — огонь,
+        <b>A</b> — перезарядка, <b>B</b> — меню, <b>X</b> — смена оружия, <b>Y</b> — режим разработчика.
+      </p>
+    </div>
+  </div>
+
+  <!-- ================= DEV PANEL ================= -->
+  <div id="devpanel" class="hidden">
+    <div class="modal">
+      <h2>РЕЖИМ <span>РАЗРАБОТЧИКА</span></h2>
+
+      <div id="dev-locked">
+        <p class="sub">Доступ по паролю. Полёт, бессмертие, бесконечные патроны и телепорты.</p>
+        <div class="pw-wrap">
+          <input id="dev-pass2" type="password" inputmode="numeric" maxlength="12" placeholder="••••••" autocomplete="off" />
+          <button id="dev-submit2" class="btn primary small">Войти</button>
+        </div>
+        <div class="err" id="dev-error2"></div>
+      </div>
+
+      <div id="dev-content" class="hidden">
+        <p class="sub">Пароль принят · изменения действуют сразу</p>
+        <div class="dev-grid">
+          <button class="dev-toggle" data-dev="noclip">Полёт / noclip <span class="st">ВЫКЛ</span></button>
+          <button class="dev-toggle" data-dev="god">Бессмертие <span class="st">ВЫКЛ</span></button>
+          <button class="dev-toggle" data-dev="infammo">Бесконечные патроны <span class="st">ВЫКЛ</span></button>
+          <button class="dev-toggle" data-dev="slowmo">Замедление времени <span class="st">ВЫКЛ</span></button>
+          <button class="dev-toggle" data-dev="hitbox">Показ хитбоксов <span class="st">ВЫКЛ</span></button>
+          <button class="dev-toggle" data-dev="showfps">Счётчик FPS <span class="st">ВЫКЛ</span></button>
+        </div>
+        <div class="dev-actions">
+          <button class="btn ghost" data-tp="A">Телепорт A</button>
+          <button class="btn ghost" data-tp="B">Телепорт B</button>
+          <button class="btn ghost" data-tp="T">Спавн T</button>
+          <button class="btn ghost" data-tp="CT">Спавн CT</button>
+          <button class="btn ghost" data-tp="MID">Центр</button>
+          <button class="btn ghost" id="dev-spawn">Заспавнить бота</button>
+          <button class="btn danger" id="dev-nuke">Убить всех</button>
+          <button class="btn ghost" id="dev-heal">Полное лечение</button>
+          <button class="btn ghost" id="dev-ammo">Дать патроны</button>
+        </div>
+        <div class="dev-pass" id="dev-pass-note">Сессия разблокирована · пароль не сохраняется</div>
+      </div>
+
+      <div class="close-row">
+        <button class="btn ghost" id="dev-close">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ПАУЗА ================= -->
+  <div id="pause" class="hidden">
+    <div class="modal" style="width:min(420px,100%)">
+      <h2>ПАУЗА</h2>
+      <p class="sub">DUST II · тренировка с ботами</p>
+      <div style="display:grid;gap:8px">
+        <button id="pause-resume" class="btn primary">Продолжить</button>
+        <button id="pause-dev" class="btn ghost">Режим разработчика</button>
+        <button id="pause-exit" class="btn ghost">В главное меню</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
