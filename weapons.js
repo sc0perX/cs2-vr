@@ -44,6 +44,27 @@ export const WEAPON_DEFS = {
     sound: 'pistol',
     tracer: 0xffe0a0,
   },
+  knife: {
+    id: 'knife',
+    name: 'НОЖ',
+    slot: 3,
+    auto: false,
+    melee: true,
+    damage: 65,
+    headMult: 2,
+    rpm: 150,
+    mag: 0,
+    reserve: 0,
+    reloadTime: 0,
+    spread: 0,
+    spreadPerShot: 0,
+    spreadMax: 0,
+    recoilPitch: 0.02,
+    recoilYaw: 0.004,
+    range: 2.6,
+    sound: 'knife',
+    tracer: 0xffffff,
+  },
 };
 
 function mat(color, metal = 0.4, rough = 0.55) {
@@ -57,7 +78,8 @@ const MAT = {
   woodDark: mat(0x7d5026, 0.05, 0.9),
   glock: mat(0x4b535b, 0.55, 0.48),
   accent: mat(0x50565c, 0.8, 0.35),
-  hand: mat(0x3a332c, 0.05, 0.9),
+  blade: mat(0xcdd4dc, 0.25, 0.32),
+  hand: mat(0x120f0c, 0.0, 1),
   brass: mat(0xb38b3a, 0.85, 0.35),
 };
 
@@ -98,6 +120,20 @@ export function createWeaponModel(id) {
     muzzleZ = -0.53;
 
     const hand = box(0.075, 0.075, 0.10, MAT.hand, 0, -0.075, 0.10, -0.18);
+    hand.name = 'hand';
+    g.add(hand);
+  } else if (id === 'knife') {
+    // клинок
+    g.add(box(0.024, 0.06, 0.30, MAT.blade, 0, 0.022, -0.25));
+    g.add(box(0.02, 0.05, 0.09, MAT.blade, 0, 0.02, -0.41));
+    // гарда
+    g.add(box(0.09, 0.02, 0.03, MAT.dark, 0, 0.015, -0.10));
+    // рукоять
+    g.add(box(0.034, 0.045, 0.15, MAT.woodDark, 0, 0.0, -0.01));
+    g.add(box(0.038, 0.012, 0.03, MAT.dark, 0, 0.0, 0.07));
+    muzzleZ = -0.46;
+
+    const hand = box(0.055, 0.062, 0.075, MAT.hand, 0, -0.012, 0.035);
     hand.name = 'hand';
     g.add(hand);
   } else {

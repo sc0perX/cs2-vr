@@ -106,6 +106,19 @@ export class AudioFX {
     }
   }
 
+  knife() {
+    if (!this.ensure()) return;
+    // резкий свист клинка
+    this._noise(0.12, { type: 'highpass', freq: 2200, q: 1.2, gain: 0.16, attack: 0.02 });
+    this._tone(880, 0.09, { type: 'triangle', gain: 0.05, slideTo: 300 });
+  }
+
+  knifeHit(head = false) {
+    if (!this.ensure()) return;
+    this._noise(0.09, { freq: 420, q: 0.9, gain: 0.3 });
+    this._tone(head ? 160 : 120, 0.12, { type: 'sawtooth', gain: 0.14, slideTo: 60 });
+  }
+
   dryFire() {
     if (!this.ensure()) return;
     this._noise(0.035, { freq: 2600, q: 3, gain: 0.18 });

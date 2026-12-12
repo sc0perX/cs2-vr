@@ -157,6 +157,7 @@ rig.rotation.y = player.yaw;
 const arsenal = {
   p2000: new WeaponState('p2000'),
   ak47: new WeaponState('ak47'),
+  knife: new WeaponState('knife'),
 };
 
 const weaponRig = new THREE.Group();
@@ -174,6 +175,7 @@ weaponRig.add(weaponAnim);
 const weaponModels = {
   p2000: createWeaponModel('p2000'),
   ak47: createWeaponModel('ak47'),
+  knife: createWeaponModel('knife'),
 };
 for (const id in weaponModels) {
   weaponModels[id].visible = false;
@@ -182,6 +184,7 @@ for (const id in weaponModels) {
 weaponModels[state.active].visible = true;
 
 let weaponKick = 0;
+let meleeT = 0;
 let shotHeld = false;
 let jumpQueued = false;
 
@@ -191,18 +194,30 @@ function activeModel() { return weaponModels[state.active]; }
 function setWeaponHost(vr) {
   if (vr) {
     if (weaponRig.parent !== controllerR) controllerR.add(weaponRig);
-    weaponRig.scale.setScalar(1.0);
-    weaponRig.position.set(0.0, -0.01, -0.04);
-    weaponRig.rotation.set(-0.02, 0, 0);
     viewLight.visible = false;
   } else {
     if (weaponRig.parent !== camera) camera.add(weaponRig);
+    viewLight.visible = true;
+  }
+  layoutViewmodel(vr);
+  weaponRig.visible = true;
+}
+
+function layoutViewmodel(vr = state.inVR) {
+  if (vr) {
+    const melee = state.active === 'knife';
+    weaponRig.scale.setScalar(melee ? 0.85 : 1.0);
+    weaponRig.position.set(0.0, melee ? 0.0 : -0.01, melee ? -0.02 : -0.04);
+    weaponRig.rotation.set(-0.02, 0, 0);
+  } else if (state.active === 'knife') {
+    weaponRig.scale.setScalar(0.62);
+    weaponRig.position.set(0.27, -0.23, -0.5);
+    weaponRig.rotation.set(0.06, 0.62, 0.2);
+  } else {
     weaponRig.scale.setScalar(0.72);
     weaponRig.position.set(0.24, -0.19, -0.5);
     weaponRig.rotation.set(0.015, 0.13, 0);
-    viewLight.visible = true;
   }
-  weaponRig.visible = true;
 }
 
 function switchWeapon(id) {
@@ -210,15 +225,24 @@ function switchWeapon(id) {
   state.active = id;
   for (const k in weaponModels) weaponModels[k].visible = k === id;
   weaponKick = 0.6;
+  meleeT = 0;
+  layoutViewmodel();
   audio.click();
   const def = arsenal[id].def;
   notify(`Оружие: ${def.name}`);
   syncHUD(true);
 }
 
+const WEAPON_ORDER = ['p2000', 'ak47', 'knife'];
+function cycleWeapon(dir = 1) {
+  const i = WEAPON_ORDER.indexOf(state.active);
+  const next = WEAPON_ORDER[(i + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length];
+  switchWeapon(next);
+}
+
 function reloadWeapon() {
   const ws = activeWeapon();
-  if (!ws || !player.alive) return;
+  if (!ws || !player.alive || ws.def.melee) return;
   if (ws.startReload()) audio.reloadStart();
 }
 
@@ -302,17 +326,18 @@ function notify(text, ms = 2200) {
 
 function syncHUD(force = false) {
   const ws = activeWeapon();
+  const melee = !!ws.def.melee;
   const aliveEnemies = bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
   const sig = [player.hp, player.armor, ws.id, ws.ammo, ws.reserve, ws.reloading ? 1 : 0,
     state.kills, state.deaths, aliveEnemies].join('|');
   if (!force && sig === hudSig) return;
   hudSig = sig;
   hud.setHealth(player.hp, player.armor);
-  hud.setAmmo(ws.def.name, ws.ammo, ws.reserve, ws.reloading);
+  hud.setAmmo(ws.def.name, melee ? '∞' : ws.ammo, melee ? '' : ws.reserve, ws.reloading);
   hud.setScore(state.kills, state.deaths, aliveEnemies);
   wrist.update(0, {
-    name: ws.def.name, ammo: ws.ammo, reserve: ws.reserve,
-    hp: player.hp, armor: player.armor, reloading: ws.reloading,
+    name: ws.def.name, ammo: melee ? '∞' : ws.ammo, reserve: melee ? '' : ws.reserve,
+    melee, hp: player.hp, armor: player.armor, reloading: ws.reloading,
     kills: state.kills, deaths: state.deaths,
   });
 }
@@ -436,28 +461,49 @@ const _up = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
 const _upWorld = new THREE.Vector3(0, 1, 0);
 
+/** Мировая ось прицела: у Camera -Z, у контроллера three.js getWorldDirection даёт +Z (назад), поэтому через кватернион. */
+function aimRay() {
+  if (state.inVR) {
+    controllerR.getWorldPosition(_origin);
+    controllerR.getWorldQuaternion(_quat);
+    _dir.set(0, 0, -1).applyQuaternion(_quat).normalize();
+  } else {
+    camera.getWorldPosition(_origin);
+    camera.getWorldQuaternion(_quat);
+    _dir.set(0, 0, -1).applyQuaternion(_quat).normalize();
+    _origin.y -= 0.06;
+  }
+}
+
+function hitBotResult(bot, dmg, head, point) {
+  fx.blood(point, _dir);
+  const died = bot.damage(dmg, head);
+  hud.hit(head);
+  audio.hit(head);
+  if (died) {
+    state.kills++;
+    audio.kill();
+    hud.addKill(bot.name, head);
+    wrist.flash(`${bot.name} ликвидирован${head ? ' · в голову' : ''}`, 2.6);
+    syncHUD(true);
+  }
+}
+
 function tryShoot() {
   const ws = activeWeapon();
   if (!ws || !player.alive || menu3d.visible) return;
   if (ws.reloading) return;
+
+  const def = ws.def;
+  if (def.melee) { meleeAttack(); return; }
+
   if (ws.ammo <= 0) { dryFire(ws); return; }
   if (!ws.canFire()) return;
 
-  const def = ws.def;
-
-  if (state.inVR) {
-    controllerR.getWorldPosition(_origin);
-    controllerR.getWorldDirection(_dir);
-  } else {
-    camera.getWorldPosition(_origin);
-    camera.getWorldDirection(_dir);
-  }
-  _origin.y -= state.inVR ? 0 : 0.06;
+  aimRay();
 
   // разброс
   const spread = ws.getSpread();
-  if (state.inVR) controllerR.getWorldQuaternion(_quat);
-  else camera.getWorldQuaternion(_quat);
   _right.set(1, 0, 0).applyQuaternion(_quat);
   _up.set(0, 1, 0).applyQuaternion(_quat);
   _dir.addScaledVector(_right, rand(-spread, spread))
@@ -490,24 +536,28 @@ function tryShoot() {
     if (h && h.t < best) { best = h.t; hitBot = b; head = h.head; }
   }
 
+  // мягкий автодовод: если луч прошёл рядом с корпусом — считаем попаданием
+  if (!hitBot) {
+    const assist = state.inVR ? 0.38 : 0.16;
+    for (const b of bots) {
+      if (!b.alive) continue;
+      const px = b.pos.x - _origin.x;
+      const py = b.pos.y + 1.15 - _origin.y;
+      const pz = b.pos.z - _origin.z;
+      const proj = px * _dir.x + py * _dir.y + pz * _dir.z;
+      if (proj <= 0 || proj >= best) continue;
+      const perp2 = px * px + py * py + pz * pz - proj * proj;
+      if (perp2 <= assist * assist) { best = proj; hitBot = b; head = false; }
+    }
+  }
+
   const end = _origin.clone().addScaledVector(_dir, best);
   fx.tracer(_muzzle, end, def.tracer);
 
   if (hitBot) {
-    fx.blood(end, _dir);
-    const dmg = def.damage * (head ? def.headMult : 1);
-    const died = hitBot.damage(dmg, head);
-    hud.hit(head);
-    audio.hit(head);
-    if (died) {
-      state.kills++;
-      audio.kill();
-      hud.addKill(hitBot.name, head);
-      wrist.flash(`${hitBot.name} ликвидирован${head ? ' · в голову' : ''}`, 2.6);
-      syncHUD(true);
-    }
+    hitBotResult(hitBot, def.damage * (head ? def.headMult : 1), head, end);
   } else if (wall) {
-    fx.impact(wall.point, wall.normal, wall.point.y < 1.6 ? 'wall' : 'wall');
+    fx.impact(wall.point, wall.normal, 'wall');
   }
 
   // отдача
@@ -517,6 +567,53 @@ function tryShoot() {
     player.recoil += def.recoilPitch;
     player.recoilYaw += rand(-def.recoilYaw, def.recoilYaw);
   }
+  syncHUD(true);
+}
+
+function meleeAttack() {
+  const ws = arsenal.knife;
+  if (!ws || !player.alive || menu3d.visible) return;
+  if (ws.cooldown > 0) return;
+
+  ws.cooldown = 60 / ws.def.rpm;
+  meleeT = 1;
+  audio.knife();
+  aimRay();
+
+  const range = ws.def.range;
+  let target = null;
+  let best = Infinity;
+
+  for (const b of bots) {
+    if (!b.alive) continue;
+    const dx = b.pos.x - _origin.x;
+    const dy = (b.pos.y + 1.15) - _origin.y;
+    const dz = b.pos.z - _origin.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > range) continue;
+    if (dist > 0.001) {
+      const dot = (dx * _dir.x + dy * _dir.y + dz * _dir.z) / dist;
+      if (dot < 0.5) continue;
+    }
+    if (!world.hasLineOfSight(_origin.x, _origin.y, _origin.z, b.pos.x, b.pos.y + 1.1, b.pos.z)) continue;
+    if (dist < best) { best = dist; target = b; }
+  }
+
+  if (target) {
+    const hx = target.pos.x - _origin.x;
+    const hy = (target.pos.y + 1.63) - _origin.y;
+    const hz = target.pos.z - _origin.z;
+    const hl = Math.hypot(hx, hy, hz) || 1;
+    const hdot = (hx * _dir.x + hy * _dir.y + hz * _dir.z) / hl;
+    const head = hdot > 0.86;
+    const point = _origin.clone().addScaledVector(_dir, Math.min(best, range * 0.75));
+    audio.knifeHit(head);
+    hitBotResult(target, ws.def.damage * (head ? ws.def.headMult : 1), head, point);
+    weaponKick = 1.2;
+    try { srcR?.gamepad?.hapticActuators?.[0]?.pulse?.(0.6, 60); } catch (e) { /* ignore */ }
+  }
+
+  if (!state.inVR) player.recoil += ws.def.recoilPitch * 0.4;
   syncHUD(true);
 }
 
@@ -757,6 +854,8 @@ function updateRig(dt) {
   player.recoil = damp(player.recoil, 0, 9, dt);
   player.recoilYaw = damp(player.recoilYaw, 0, 9, dt);
   weaponKick = damp(weaponKick, 0, 12, dt);
+  meleeT = Math.max(0, meleeT - dt / 0.3);
+  const swing = meleeT > 0 ? Math.sin((1 - meleeT) * Math.PI) : 0;
 
   // анимация оружия
   const ws = activeWeapon();
@@ -764,14 +863,14 @@ function updateRig(dt) {
   const bob = state.inVR ? 0 : Math.hypot(player.vel.x, player.vel.z);
   const t = performance.now() * 0.001;
   weaponAnim.position.set(
-    Math.sin(t * 1.6) * 0.0035 + Math.sin(player.stepPhase) * 0.007 * Math.min(1, bob / 3),
-    Math.sin(t * 2.1) * 0.003 - rp * 0.13,
-    -weaponKick * 0.02
+    Math.sin(t * 1.6) * 0.0035 + Math.sin(player.stepPhase) * 0.007 * Math.min(1, bob / 3) - swing * 0.03,
+    Math.sin(t * 2.1) * 0.003 - rp * 0.13 - swing * 0.015,
+    -weaponKick * 0.02 + swing * 0.05
   );
   weaponAnim.rotation.set(
-    rp * 0.75 - weaponKick * 0.09,
-    Math.sin(t * 0.9) * 0.006,
-    Math.sin(player.stepPhase) * 0.008 * Math.min(1, bob / 3) + rp * 0.18
+    rp * 0.75 - weaponKick * 0.09 - swing * 0.55,
+    Math.sin(t * 0.9) * 0.006 + swing * 0.85,
+    Math.sin(player.stepPhase) * 0.008 * Math.min(1, bob / 3) + rp * 0.18 + swing * 0.35
   );
 }
 
@@ -951,9 +1050,18 @@ function updateXRInput() {
 
   if (menu3d.visible) {
     const o = controllerR.getWorldPosition(new THREE.Vector3());
-    const d = controllerR.getWorldDirection(new THREE.Vector3());
+    const q = controllerR.getWorldQuaternion(new THREE.Quaternion());
+    const d = new THREE.Vector3(0, 0, -1).applyQuaternion(q);
     menu3d.point(o, d);
     controllerRay.visible = true;
+
+    // резервная навигация стиком: вверх/влево — назад, вниз/вправо — вперёд
+    const sx = axis(gpR, 2);
+    const sy = axis(gpR, 3);
+    if (edge('menu-left', sx < -0.65)) menu3d.nav(-1);
+    if (edge('menu-right', sx > 0.65)) menu3d.nav(1);
+    if (edge('menu-up', sy < -0.65)) menu3d.nav(-1);
+    if (edge('menu-down', sy > 0.65)) menu3d.nav(1);
   } else {
     controllerRay.visible = false;
   }
@@ -973,7 +1081,7 @@ function updateXRInput() {
   }
   if (edge('bA', btn(gpR, 4)) && !menu3d.visible && sim) reloadWeapon();
   if (edge('bX', btn(gpL, 4)) && !menu3d.visible && sim) {
-    switchWeapon(state.active === 'ak47' ? 'p2000' : 'ak47');
+    cycleWeapon(1);
   }
   if (edge('bY', btn(gpL, 5))) {
     audio.click();
@@ -1277,6 +1385,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') reloadWeapon();
   if (e.code === 'Digit1') switchWeapon('ak47');
   if (e.code === 'Digit2') switchWeapon('p2000');
+  if (e.code === 'Digit3') switchWeapon('knife');
   if (e.code === 'KeyF') {
     if ($('devpanel').classList.contains('hidden')) openDevPanel();
     else closeDevPanel();
@@ -1401,9 +1510,10 @@ function frame() {
 
   if (state.inVR) {
     const ws = activeWeapon();
+    const melee = !!ws.def.melee;
     wrist.update(dt, {
-      name: ws.def.name, ammo: ws.ammo, reserve: ws.reserve,
-      hp: player.hp, armor: player.armor, reloading: ws.reloading,
+      name: ws.def.name, ammo: melee ? '∞' : ws.ammo, reserve: melee ? '' : ws.reserve,
+      melee, hp: player.hp, armor: player.armor, reloading: ws.reloading,
       kills: state.kills, deaths: state.deaths,
     });
   }

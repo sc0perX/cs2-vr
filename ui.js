@@ -48,7 +48,7 @@ export class HUD {
     } else {
       this.ammo.classList.remove('reload');
       this.ammo.textContent = ammo;
-      this.reserve.textContent = '/ ' + reserve;
+      this.reserve.textContent = reserve === '' ? '' : '/ ' + reserve;
     }
   }
 
@@ -110,6 +110,7 @@ export class VrMenu {
     this.visible = false;
     this.screen = 'main';
     this.hover = null;
+    this.focus = null;
     this.buttons = [];
     this.password = '';
     this.error = '';
@@ -154,6 +155,7 @@ export class VrMenu {
     this.error = '';
     this.password = '';
     this.hover = null;
+    this.focus = null;
     this.mesh.visible = true;
     this.redraw();
   }
@@ -164,6 +166,7 @@ export class VrMenu {
     this.cursor.visible = false;
     this.rayLine.visible = false;
     this.hover = null;
+    this.focus = null;
   }
 
   toggle() {
@@ -189,7 +192,8 @@ export class VrMenu {
     const hits = this.raycaster.intersectObject(this.mesh, false);
     if (!hits.length) {
       this.cursor.visible = false;
-      if (this.hover) { this.hover = null; this.redraw(); }
+      const next = this.focus || null;
+      if (next !== this.hover) { this.hover = next; this.redraw(); }
       return null;
     }
     const hit = hits[0];
@@ -202,6 +206,7 @@ export class VrMenu {
     for (const b of this.buttons) {
       if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { found = b.id; break; }
     }
+    if (found) this.focus = found;
     if (found !== this.hover) {
       this.hover = found;
       this.redraw();
@@ -209,9 +214,20 @@ export class VrMenu {
     return found;
   }
 
+  /** Навигация стиком/крестовиной, если луч не удобен. */
+  nav(step) {
+    if (!this.visible || !this.buttons.length) return;
+    let i = this.buttons.findIndex((b) => b.id === (this.focus || this.hover));
+    i = i < 0 ? 0 : (i + step + this.buttons.length) % this.buttons.length;
+    this.focus = this.buttons[i].id;
+    this.hover = this.focus;
+    this.redraw();
+  }
+
   click() {
-    if (!this.visible || !this.hover) return false;
-    this.action(this.hover);
+    const id = this.hover || this.focus;
+    if (!this.visible || !id) return false;
+    this.action(id);
     return true;
   }
 
@@ -347,7 +363,7 @@ export class VrMenu {
     c.fillText('Доступ к полёту, бессмертию и телепортам', 52, 204);
 
     // поле ввода
-    const fx = 242, fy = 228, fw = 540, fh = 62;
+    const fx = 242, fy = 220, fw = 540, fh = 62;
     c.fillStyle = 'rgba(0,0,0,0.4)';
     this.roundRect(fx, fy, fw, fh, 10); c.fill();
     c.strokeStyle = this.error ? 'rgba(255,80,80,.6)' : 'rgba(214,178,118,.35)';
@@ -356,16 +372,19 @@ export class VrMenu {
     c.font = '900 34px ui-monospace, Consolas, monospace';
     c.textAlign = 'center';
     c.fillText(this.password.replace(/./g, '•').padEnd(6, '·'), fx + fw / 2, fy + 44);
+    c.font = '600 14px "Segoe UI", Arial, sans-serif';
     if (this.error) {
       c.fillStyle = '#ff7070';
-      c.font = '700 15px "Segoe UI", Arial, sans-serif';
-      c.fillText(this.error, CW / 2, fy + fh + 30);
+      c.fillText(this.error, CW / 2, fy + fh + 26);
+    } else {
+      c.fillStyle = '#8f887c';
+      c.fillText('Цифры — лучом правого контроллера и Trigger · или стиком вверх/вниз', CW / 2, fy + fh + 26);
     }
 
     const digits = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
-    const bw = 150, bh = 74, gap = 16;
+    const bw = 150, bh = 64, gap = 12;
     const startX = (CW - (bw * 3 + gap * 2)) / 2;
-    const startY = 320;
+    const startY = 336;
     for (let i = 0; i < 9; i++) {
       const col = i % 3, row = (i / 3) | 0;
       this.button(c, 'pw-' + digits[i], startX + col * (bw + gap), startY + row * (bh + gap), bw, bh, digits[i], '', true);
@@ -373,7 +392,7 @@ export class VrMenu {
     this.button(c, 'pw-clear', startX, startY + 3 * (bh + gap), bw, bh, 'СБРОС', '', true);
     this.button(c, 'pw-0', startX + bw + gap, startY + 3 * (bh + gap), bw, bh, '0', '', true);
     this.button(c, 'pw-ok', startX + (bw + gap) * 2, startY + 3 * (bh + gap), bw, bh, 'ВОЙТИ', '', true, true);
-    this.button(c, 'back', 52, CH - 112, 200, 58, 'НАЗАД', '');
+    this.button(c, 'back', 52, 652, 200, 52, 'НАЗАД', '');
   }
 
   drawDev(c) {
@@ -548,7 +567,12 @@ export class WristHUD {
     c.fillText(data.reloading ? '···' : data.ammo, 420, 122);
     c.fillStyle = '#9c9588';
     c.font = '700 24px "Segoe UI", Arial, sans-serif';
-    c.fillText('/ ' + data.reserve, 478, 122);
+    if (data.reserve === '') {
+      c.font = '700 14px "Segoe UI", Arial, sans-serif';
+      c.fillText('БЛИЖНИЙ БОЙ', 478, 168);
+    } else {
+      c.fillText('/ ' + data.reserve, 478, 122);
+    }
 
     c.textAlign = 'left';
     c.fillStyle = '#6f6a60';
