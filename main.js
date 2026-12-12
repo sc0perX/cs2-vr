@@ -191,12 +191,16 @@ function activeModel() { return weaponModels[state.active]; }
 function setWeaponHost(vr) {
   if (vr) {
     if (weaponRig.parent !== controllerR) controllerR.add(weaponRig);
-    weaponRig.position.set(0.0, -0.015, -0.035);
+    weaponRig.scale.setScalar(1.0);
+    weaponRig.position.set(0.0, -0.01, -0.04);
     weaponRig.rotation.set(-0.02, 0, 0);
+    viewLight.visible = false;
   } else {
     if (weaponRig.parent !== camera) camera.add(weaponRig);
+    weaponRig.scale.setScalar(0.72);
     weaponRig.position.set(0.24, -0.19, -0.5);
     weaponRig.rotation.set(0.015, 0.13, 0);
+    viewLight.visible = true;
   }
   weaponRig.visible = true;
 }
@@ -469,7 +473,7 @@ function tryShoot() {
   fx.muzzleFlash(_muzzle);
   audio.shot(def.sound, 0);
 
-  const gp = controllerR.inputSource?.gamepad;
+  const gp = srcR?.gamepad;
   try { gp?.hapticActuators?.[0]?.pulse?.(0.45, 45); } catch (e) { /* ignore */ }
 
   // ---- хитскан ----
@@ -588,12 +592,6 @@ function respawnPlayer() {
 
 const keys = Object.create(null);
 
-function leftGamepad() {
-  return controllerL.inputSource?.gamepad || null;
-}
-function rightGamepad() {
-  return controllerR.inputSource?.gamepad || null;
-}
 function axis(gp, i) {
   if (!gp || !gp.axes || gp.axes.length <= i) return 0;
   const v = gp.axes[i];
@@ -824,14 +822,6 @@ function updateGame(dt) {
 /*  Контроллеры и XR                                                   */
 /* ================================================================== */
 
-const controllerL = renderer.xr.getController(0);
-const controllerR = renderer.xr.getController(1);
-rig.add(controllerL, controllerR);
-
-const gripL = renderer.xr.getControllerGrip(0);
-const gripR = renderer.xr.getControllerGrip(1);
-rig.add(gripL, gripR);
-
 function makeControllerModel(tint) {
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: 0x232629, roughness: 0.55, metalness: 0.25 });
@@ -852,12 +842,73 @@ function makeControllerModel(tint) {
   return g;
 }
 
-const modelL = makeControllerModel(0x6ea8ff);
-const modelR = makeControllerModel(0xffa53c);
-gripL.add(modelL);
-gripR.add(modelR);
-gripL.visible = false;
-gripR.visible = false;
+const xrPairs = [
+  { tap: renderer.xr.getController(0), grip: renderer.xr.getControllerGrip(0), src: null, model: makeControllerModel(0x6ea8ff) },
+  { tap: renderer.xr.getController(1), grip: renderer.xr.getControllerGrip(1), src: null, model: makeControllerModel(0xffa53c) },
+];
+
+// Активные контроллеры: индексы three.js не гарантируют левую/правую руку,
+// поэтому раскладываем их по handedness из WebXR.
+let controllerL = xrPairs[0].tap;
+let controllerR = xrPairs[1].tap;
+let gripL = xrPairs[0].grip;
+let gripR = xrPairs[1].grip;
+let srcL = null;
+let srcR = null;
+
+for (const pair of xrPairs) {
+  rig.add(pair.tap, pair.grip);
+  pair.grip.add(pair.model);
+  pair.grip.visible = false;
+  pair.tap.addEventListener('connected', (e) => bindController(pair, e.data));
+  pair.tap.addEventListener('disconnected', () => unbindController(pair));
+}
+
+function resolvePair(side) {
+  const exact = xrPairs.find((p) => p.src && p.src.handedness === side);
+  if (exact) return exact;
+  const otherSide = side === 'left' ? 'right' : 'left';
+  const other = xrPairs.find((p) => p.src && p.src.handedness === otherSide);
+  if (other) return xrPairs.find((p) => p !== other);
+  return side === 'left' ? xrPairs[0] : xrPairs[1];
+}
+
+function remapHands() {
+  const pL = resolvePair('left');
+  const pR = resolvePair('right');
+  controllerL = pL.tap; controllerR = pR.tap;
+  gripL = pL.grip; gripR = pR.grip;
+  srcL = pL.src; srcR = pR.src;
+
+  // указка и наручный HUD всегда на своих руках
+  if (controllerRay.parent) controllerRay.parent.remove(controllerRay);
+  controllerR.add(controllerRay);
+  wrist.setParent(gripL);
+  wrist.mesh.visible = state.inVR;
+  if (state.inVR) setWeaponHost(true);
+}
+
+function bindController(pair, src) {
+  pair.src = src;
+  remapHands();
+}
+
+function unbindController(pair) {
+  pair.src = null;
+  if (state.inVR) {
+    remapHands();
+  } else {
+    srcL = srcR = null;
+  }
+}
+
+function leftGamepad() {
+  return srcL?.gamepad || null;
+}
+function rightGamepad() {
+  return srcR?.gamepad || null;
+}
+
 
 const rayGeo = new THREE.BufferGeometry().setFromPoints([
   new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1),
@@ -963,8 +1014,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   camera.rotation.set(0, 0, 0);
   renderer.setPixelRatio(1);
   setShadowResolution(1024);
-  gripL.visible = true;
-  gripR.visible = true;
+  for (const pair of xrPairs) pair.grip.visible = true;
   wrist.mesh.visible = true;
   setWeaponHost(true);
   resetPlayer();
@@ -983,8 +1033,7 @@ renderer.xr.addEventListener('sessionend', () => {
   setShadowResolution(2048);
   camera.position.set(0, 1.62, 0);
   camera.rotation.set(0, 0, 0);
-  gripL.visible = false;
-  gripR.visible = false;
+  for (const pair of xrPairs) pair.grip.visible = false;
   wrist.mesh.visible = false;
   setWeaponHost(false);
   menu3d.close();
@@ -1409,6 +1458,16 @@ window.__game = {
   camera,
   renderer,
   scene,
+  xr: {
+    pairs: xrPairs,
+    bind: (i, src) => bindController(xrPairs[i], src),
+    remapHands,
+    input: () => ({ left: srcL, right: srcR }),
+    pads: () => ({ left: leftGamepad(), right: rightGamepad() }),
+    rayParent: () => controllerRay.parent,
+    wristParent: () => wrist.mesh.parent,
+    weaponParent: () => weaponRig.parent,
+  },
   aim: () => {
     const o = new THREE.Vector3();
     const d = new THREE.Vector3();
