@@ -605,7 +605,7 @@ export class WristHUD {
       c.fillStyle = '#5f5a52';
       c.font = '600 15px "Segoe UI", Arial, sans-serif';
       c.textAlign = 'center';
-      c.fillText('A — перезарядка · X — оружие · Y — dev', 256, 272);
+      c.fillText('A — перезарядка · LT — магазин · X — оружие · Y — dev', 256, 272);
     }
     this.texture.needsUpdate = true;
   }
