@@ -8,6 +8,7 @@ export const WEAPON_DEFS = {
     id: 'ak47',
     name: 'AK-47',
     slot: 1,
+    price: 2700,
     auto: true,
     damage: 36,
     headMult: 3.6,
@@ -28,6 +29,7 @@ export const WEAPON_DEFS = {
     id: 'p2000',
     name: 'P2000',
     slot: 2,
+    price: 0,
     auto: false,
     damage: 24,
     headMult: 3.4,
@@ -44,10 +46,74 @@ export const WEAPON_DEFS = {
     sound: 'pistol',
     tracer: 0xffe0a0,
   },
+  deagle: {
+    id: 'deagle',
+    name: 'Desert Eagle',
+    slot: 2,
+    price: 700,
+    auto: false,
+    damage: 63,
+    headMult: 4.0,
+    rpm: 267,
+    mag: 7,
+    reserve: 35,
+    reloadTime: 2.15,
+    spread: 0.0055,
+    spreadPerShot: 0.016,
+    spreadMax: 0.075,
+    recoilPitch: 0.034,
+    recoilYaw: 0.009,
+    range: 110,
+    sound: 'pistol',
+    tracer: 0xffe0a0,
+  },
+  mp9: {
+    id: 'mp9',
+    name: 'MP9',
+    slot: 1,
+    price: 1250,
+    auto: true,
+    damage: 26,
+    headMult: 4.0,
+    rpm: 857,
+    mag: 30,
+    reserve: 120,
+    reloadTime: 2.1,
+    spread: 0.012,
+    spreadPerShot: 0.0022,
+    spreadMax: 0.052,
+    recoilPitch: 0.009,
+    recoilYaw: 0.005,
+    range: 90,
+    sound: 'smg',
+    tracer: 0xffd08a,
+  },
+  awp: {
+    id: 'awp',
+    name: 'AWP',
+    slot: 1,
+    price: 4750,
+    auto: false,
+    damage: 115,
+    headMult: 1.6,
+    rpm: 41,
+    mag: 10,
+    reserve: 30,
+    reloadTime: 3.4,
+    spread: 0.0012,
+    spreadPerShot: 0.05,
+    spreadMax: 0.09,
+    recoilPitch: 0.05,
+    recoilYaw: 0.012,
+    range: 200,
+    sound: 'sniper',
+    tracer: 0xffffff,
+  },
   knife: {
     id: 'knife',
     name: 'НОЖ',
     slot: 3,
+    price: 0,
     auto: false,
     melee: true,
     damage: 65,
@@ -146,7 +212,7 @@ export function createWeaponModel(id) {
     const hand = box(0.055, 0.062, 0.075, MAT.hand, 0, -0.012, 0.035);
     hand.name = 'hand';
     g.add(hand);
-  } else {
+  } else if (id === 'p2000') {
     slidePart = box(0.05, 0.062, 0.24, MAT.glock, 0, 0.025, -0.06); // затвор
     g.add(slidePart);
     g.add(box(0.047, 0.05, 0.20, MAT.dark, 0, -0.01, -0.05)); // рамка
@@ -158,6 +224,66 @@ export function createWeaponModel(id) {
     muzzleZ = -0.255;
 
     const hand = box(0.072, 0.075, 0.09, MAT.hand, 0, -0.08, 0.065, -0.16);
+    hand.name = 'hand';
+    g.add(hand);
+  } else if (id === 'deagle') {
+    slidePart = box(0.058, 0.07, 0.28, MAT.steel, 0, 0.03, -0.08);
+    g.add(slidePart);
+    g.add(box(0.052, 0.055, 0.22, MAT.dark, 0, -0.012, -0.06));
+    g.add(cyl(0.013, 0.013, 0.13, MAT.steel, 0, 0.03, -0.25));
+    g.add(box(0.05, 0.16, 0.075, MAT.dark, 0, -0.09, 0.06, -0.16)); // рукоять
+    g.add(box(0.058, 0.014, 0.06, MAT.dark, 0, -0.06, -0.02)); // скоба
+    g.add(box(0.009, 0.022, 0.012, MAT.dark, 0, 0.078, -0.20)); // мушка
+    g.add(box(0.034, 0.012, 0.012, MAT.dark, 0, 0.074, 0.03)); // целик
+    muzzleZ = -0.31;
+
+    const mag = box(0.042, 0.15, 0.062, MAT.glock, 0, -0.095, 0.062, -0.16);
+    mag.userData.magPart = true;
+    magParts.push(mag);
+    g.add(mag);
+
+    const hand = box(0.075, 0.08, 0.095, MAT.hand, 0, -0.085, 0.065, -0.16);
+    hand.name = 'hand';
+    g.add(hand);
+  } else if (id === 'mp9') {
+    g.add(box(0.062, 0.09, 0.34, MAT.dark, 0, 0.012, -0.04));
+    slidePart = box(0.05, 0.038, 0.27, MAT.steel, 0, 0.066, -0.03);
+    g.add(slidePart);
+    g.add(cyl(0.011, 0.011, 0.13, MAT.steel, 0, 0.035, -0.25));
+    g.add(box(0.046, 0.145, 0.062, MAT.dark, 0, -0.09, 0.05, -0.18)); // рукоять
+    const mag = box(0.036, 0.12, 0.045, MAT.dark, 0, -0.125, 0.005, -0.1);
+    mag.userData.magPart = true;
+    magParts.push(mag);
+    g.add(mag);
+    g.add(box(0.03, 0.035, 0.20, MAT.dark, 0, 0.02, 0.20)); // складной приклад
+    g.add(box(0.012, 0.05, 0.02, MAT.dark, 0, 0.098, -0.15)); // мушка
+    g.add(box(0.032, 0.014, 0.02, MAT.dark, 0, 0.09, 0.06)); // целик
+    muzzleZ = -0.33;
+
+    const hand = box(0.074, 0.08, 0.095, MAT.hand, 0, -0.09, 0.055, -0.18);
+    hand.name = 'hand';
+    g.add(hand);
+  } else if (id === 'awp') {
+    g.add(box(0.06, 0.085, 0.64, MAT.steel, 0, 0.012, -0.03));
+    slidePart = box(0.042, 0.036, 0.30, MAT.dark, 0, 0.075, 0.04); // затворная группа
+    g.add(slidePart);
+    g.add(cyl(0.013, 0.013, 0.44, MAT.steel, 0, 0.04, -0.46));
+    g.add(cyl(0.021, 0.021, 0.07, MAT.dark, 0, 0.04, -0.69)); // дульный тормоз
+    g.add(box(0.056, 0.10, 0.30, MAT.woodDark, 0, -0.008, 0.37)); // приклад
+    g.add(box(0.046, 0.15, 0.055, MAT.woodDark, 0, -0.09, 0.08, -0.18)); // рукоять
+    const mag = box(0.052, 0.125, 0.085, MAT.dark, 0, -0.095, -0.045, -0.2);
+    mag.userData.magPart = true;
+    magParts.push(mag);
+    g.add(mag);
+    // оптика
+    g.add(cyl(0.046, 0.046, 0.30, MAT.dark, 0, 0.14, -0.02));
+    g.add(cyl(0.052, 0.052, 0.035, MAT.steel, 0, 0.14, -0.18));
+    g.add(cyl(0.052, 0.052, 0.035, MAT.steel, 0, 0.14, 0.14));
+    g.add(box(0.012, 0.07, 0.02, MAT.dark, 0, 0.12, -0.50)); // мушка
+    g.add(box(0.04, 0.016, 0.26, MAT.dark, 0, 0.07, 0.16)); // планка
+    muzzleZ = -0.73;
+
+    const hand = box(0.078, 0.082, 0.10, MAT.hand, 0, -0.09, 0.08, -0.18);
     hand.name = 'hand';
     g.add(hand);
   }
@@ -173,7 +299,11 @@ export function createWeaponModel(id) {
 
   // точка, откуда выпадает магазин и куда вставляется новый
   const well = new THREE.Object3D();
-  well.position.set(0, id === 'ak47' ? -0.185 : -0.165, id === 'ak47' ? 0.04 : 0.075);
+  if (id === 'ak47') well.position.set(0, -0.185, 0.04);
+  else if (id === 'awp') well.position.set(0, -0.185, -0.04);
+  else if (id === 'mp9') well.position.set(0, -0.155, 0.005);
+  else if (id === 'deagle') well.position.set(0, -0.165, 0.06);
+  else well.position.set(0, -0.165, 0.075);
   g.add(well);
   g.userData.magWell = well;
 
@@ -187,7 +317,7 @@ export function createWeaponModel(id) {
 export function createMagazineModel(id) {
   const g = new THREE.Group();
   g.name = 'magazine-' + id;
-  if (id === 'ak47') {
+  if (id === 'ak47' || id === 'awp' || id === 'mp9') {
     g.add(box(0.048, 0.17, 0.085, MAT.dark, 0, 0, 0, -0.28));
     g.add(box(0.048, 0.075, 0.085, MAT.dark, 0, -0.108, -0.014, -0.5));
     g.add(box(0.053, 0.018, 0.09, MAT.steel, 0, 0.086, 0));

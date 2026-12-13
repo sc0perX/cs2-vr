@@ -9,7 +9,7 @@
  */
 import * as THREE from './vendor/three.module.js';
 import { buildWorld } from './map.js';
-import { createWeaponModel, createMagazineModel, WeaponState } from './weapons.js';
+import { createWeaponModel, createMagazineModel, WeaponState, WEAPON_DEFS } from './weapons.js';
 import { Bot } from './bots.js';
 import { HUD, VrMenu, WristHUD } from './ui.js';
 import { AudioFX } from './audio.js';
@@ -45,6 +45,37 @@ const state = {
   kills: 0,
   deaths: 0,
 };
+
+/* Соревновательный матч: фризтайм → раунд → итог. MR12, до 13 побед. */
+const match = {
+  active: false,
+  phase: 'idle',          // idle | freeze | live | over | matchover
+  round: 0,
+  scoreT: 0,              // игрок — T
+  scoreCT: 0,             // боты — CT
+  money: 800,
+  timer: 0,
+  freezeTime: 15,
+  roundTime: 115,
+  overTime: 5,
+  matchOverTime: 14,
+  lossStreak: 0,
+  lastWinner: null,
+  lastSurvived: false,
+  lastReason: '',
+  maxWins: 13,
+};
+
+// Каталог закупки.
+const BUY_ITEMS = [
+  { id: 'p2000', name: 'P2000', price: 0, group: 'ПИСТОЛЕТЫ', sub: '13 · стартовый' },
+  { id: 'deagle', name: 'Desert Eagle', price: 700, group: 'ПИСТОЛЕТЫ', sub: '63 · 7 патронов' },
+  { id: 'mp9', name: 'MP9', price: 1250, group: 'ПИСТОЛЕТЫ-ПУЛЕМЁТЫ', sub: '26 · 30 патронов' },
+  { id: 'ak47', name: 'AK-47', price: 2700, group: 'ВИНТОВКИ', sub: '36 · 30 патронов' },
+  { id: 'awp', name: 'AWP', price: 4750, group: 'ВИНТОВКИ', sub: '115 · 10 патронов' },
+  { id: 'armor', name: 'Кевлар + шлем', price: 1000, group: 'СНАРЯЖЕНИЕ', sub: 'броня 100' },
+  { id: 'ammo', name: 'Патроны', price: 300, group: 'СНАРЯЖЕНИЕ', sub: 'полный боезапас' },
+];
 
 try {
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -102,27 +133,6 @@ audio.setVolume(state.volume);
 const hud = new HUD();
 const wrist = new WristHUD();
 
-const menu3d = new VrMenu(scene, state.dev, {
-  resume: () => { state.paused = false; menu3d.close(); },
-  submitPassword: (pw) => tryUnlock(pw),
-  isDevUnlocked: () => state.devUnlocked,
-  toggleDev: (k) => setDev(k, !state.dev[k]),
-  teleport: (name) => teleport(name),
-  setting: (k) => {
-    if (k === 'snap') { state.snapTurn = !state.snapTurn; menu3d.snap = state.snapTurn; saveSettings(); }
-    if (k === 'vol-up') { state.volume = clamp(state.volume + 0.1, 0, 1); applyVolume(); }
-    if (k === 'vol-down') { state.volume = clamp(state.volume - 0.1, 0, 1); applyVolume(); }
-  },
-  extra: (id) => {
-    if (id === 'spawn') spawnBotRandom();
-    else if (id === 'nuke') nukeBots();
-    else if (id === 'heal') healPlayer();
-  },
-  exitVR: () => { try { renderer.xr.getSession()?.end(); } catch (e) { /* ignore */ } },
-});
-menu3d.snap = state.snapTurn;
-menu3d.volume = state.volume;
-
 /* ================================================================== */
 /*  Игрок                                                             */
 /* ================================================================== */
@@ -154,11 +164,45 @@ rig.rotation.y = player.yaw;
 /*  Оружие                                                            */
 /* ================================================================== */
 
-const arsenal = {
-  p2000: new WeaponState('p2000'),
-  ak47: new WeaponState('ak47'),
-  knife: new WeaponState('knife'),
-};
+const arsenal = {};
+for (const id in WEAPON_DEFS) arsenal[id] = new WeaponState(id);
+
+// Купленное оружие: стартовый набор — пистолет и нож.
+const owned = new Set(['p2000', 'knife']);
+
+const menu3d = new VrMenu(scene, state.dev, {
+  resume: () => { state.paused = false; menu3d.close(); },
+  submitPassword: (pw) => tryUnlock(pw),
+  isDevUnlocked: () => state.devUnlocked,
+  toggleDev: (k) => setDev(k, !state.dev[k]),
+  teleport: (name) => teleport(name),
+  setting: (k) => {
+    if (k === 'snap') { state.snapTurn = !state.snapTurn; menu3d.snap = state.snapTurn; saveSettings(); }
+    if (k === 'vol-up') { state.volume = clamp(state.volume + 0.1, 0, 1); applyVolume(); }
+    if (k === 'vol-down') { state.volume = clamp(state.volume - 0.1, 0, 1); applyVolume(); }
+  },
+  extra: (id) => {
+    if (id === 'spawn') spawnBotRandom();
+    else if (id === 'nuke') nukeBots();
+    else if (id === 'heal') healPlayer();
+  },
+  buy: (id) => buyItem(id),
+  buyItems: BUY_ITEMS,
+  buyState: () => ({
+    active: match.active,
+    round: match.round,
+    phase: match.phase,
+    timer: matchTimerText(),
+    money: match.money,
+    available: matchBuyAvailable(),
+    owned,
+    activeId: state.active,
+    armor: player.armor,
+  }),
+  exitVR: () => { try { renderer.xr.getSession()?.end(); } catch (e) { /* ignore */ } },
+});
+menu3d.snap = state.snapTurn;
+menu3d.volume = state.volume;
 
 const weaponRig = new THREE.Group();
 weaponRig.scale.setScalar(0.72);
@@ -172,11 +216,8 @@ camera.add(viewLight);
 const weaponAnim = new THREE.Group();
 weaponRig.add(weaponAnim);
 
-const weaponModels = {
-  p2000: createWeaponModel('p2000'),
-  ak47: createWeaponModel('ak47'),
-  knife: createWeaponModel('knife'),
-};
+const weaponModels = {};
+for (const id in WEAPON_DEFS) weaponModels[id] = createWeaponModel(id);
 for (const id in weaponModels) {
   weaponModels[id].visible = false;
   weaponAnim.add(weaponModels[id]);
@@ -206,7 +247,8 @@ function setWeaponHost(vr) {
 function layoutViewmodel(vr = state.inVR) {
   if (vr) {
     const melee = state.active === 'knife';
-    weaponRig.scale.setScalar(melee ? 0.85 : 1.0);
+    const s = melee ? 0.85 : (state.active === 'awp' ? 0.68 : state.active === 'mp9' ? 0.9 : 1.0);
+    weaponRig.scale.setScalar(s);
     weaponRig.position.set(0.0, melee ? 0.0 : -0.01, melee ? -0.02 : -0.04);
     weaponRig.rotation.set(-0.02, 0, 0);
   } else if (state.active === 'knife') {
@@ -214,14 +256,15 @@ function layoutViewmodel(vr = state.inVR) {
     weaponRig.position.set(0.27, -0.23, -0.5);
     weaponRig.rotation.set(0.06, 0.62, 0.2);
   } else {
-    weaponRig.scale.setScalar(0.72);
+    const s = state.active === 'awp' ? 0.52 : state.active === 'mp9' ? 0.66 : 0.72;
+    weaponRig.scale.setScalar(s);
     weaponRig.position.set(0.24, -0.19, -0.5);
     weaponRig.rotation.set(0.015, 0.13, 0);
   }
 }
 
 function switchWeapon(id) {
-  if (id === state.active || !arsenal[id]) return;
+  if (id === state.active || !arsenal[id] || !owned.has(id)) return;
   cancelManualReload(activeWeapon());
   state.active = id;
   for (const k in weaponModels) weaponModels[k].visible = k === id;
@@ -234,11 +277,28 @@ function switchWeapon(id) {
   syncHUD(true);
 }
 
-const WEAPON_ORDER = ['p2000', 'ak47', 'knife'];
+function weaponOrder() {
+  const list = [];
+  for (const id in arsenal) {
+    if (!owned.has(id) || arsenal[id].def.melee) continue;
+    list.push(id);
+  }
+  list.sort((a, b) => arsenal[a].def.slot - arsenal[b].def.slot || arsenal[a].def.price - arsenal[b].def.price);
+  list.push('knife');
+  return list;
+}
+
 function cycleWeapon(dir = 1) {
-  const i = WEAPON_ORDER.indexOf(state.active);
-  const next = WEAPON_ORDER[(i + dir + WEAPON_ORDER.length) % WEAPON_ORDER.length];
+  const order = weaponOrder();
+  const i = order.indexOf(state.active);
+  const next = order[(i + dir + order.length) % order.length];
   switchWeapon(next);
+}
+
+function equipSlot(slot) {
+  for (const id of weaponOrder()) {
+    if (arsenal[id].def.slot === slot) { switchWeapon(id); return; }
+  }
 }
 
 function reloadWeapon() {
@@ -260,26 +320,26 @@ beltAnchor.position.set(-0.245, 0.96, -0.03);
 beltAnchor.rotation.set(0.35, 0.15, 0.55);
 rig.add(beltAnchor);
 
-const beltModels = {
-  ak47: createMagazineModel('ak47'),
-  p2000: createMagazineModel('p2000'),
-};
-for (const id in beltModels) {
-  beltModels[id].visible = false;
-  beltAnchor.add(beltModels[id]);
+const beltModels = {};
+for (const id in WEAPON_DEFS) {
+  if (WEAPON_DEFS[id].melee) continue;
+  const m = createMagazineModel(id);
+  m.visible = false;
+  beltModels[id] = m;
+  beltAnchor.add(m);
 }
 
 // магазин в левой руке
 const handMag = new THREE.Group();
 handMag.visible = false;
 scene.add(handMag);
-const handModels = {
-  ak47: createMagazineModel('ak47'),
-  p2000: createMagazineModel('p2000'),
-};
-for (const id in handModels) {
-  handModels[id].visible = false;
-  handMag.add(handModels[id]);
+const handModels = {};
+for (const id in WEAPON_DEFS) {
+  if (WEAPON_DEFS[id].melee) continue;
+  const m = createMagazineModel(id);
+  m.visible = false;
+  handModels[id] = m;
+  handMag.add(m);
 }
 
 // выпавшие магазины с собственной физикой
@@ -648,6 +708,7 @@ function makeBotDebug(bot) {
 
 function addBot(spawn) {
   const bot = new Bot(scene, world, spawn, bots.length);
+  bot.respawnEnabled = !match.active;
   bots.push(bot);
   makeBotDebug(bot);
   return bot;
@@ -684,6 +745,238 @@ function healPlayer() {
 }
 
 /* ================================================================== */
+/*  Матч: раунды, экономика, закупка                                   */
+/* ================================================================== */
+
+function resetLoadout() {
+  owned.clear();
+  owned.add('p2000');
+  owned.add('knife');
+  for (const id in arsenal) {
+    arsenal[id].refill();
+    arsenal[id].emptyClicked = false;
+  }
+  clearDroppedMags();
+  handMag.visible = false;
+  state.active = 'p2000';
+  for (const k in weaponModels) weaponModels[k].visible = k === state.active;
+  layoutViewmodel();
+}
+
+function placePlayerAtSpawn() {
+  player.alive = true;
+  player.hp = 100;
+  player.pos.set(world.playerSpawn.x, 0, world.playerSpawn.z);
+  player.vel.set(0, 0, 0);
+  player.yaw = world.playerSpawn.yaw;
+  player.pitch = 0;
+  player.recoil = 0;
+  player.recoilYaw = 0;
+  player.respawnT = 0;
+  player.stepPhase = 0;
+}
+
+function startMatch() {
+  match.active = true;
+  match.phase = 'idle';
+  match.round = 0;
+  match.scoreT = 0;
+  match.scoreCT = 0;
+  match.money = 800;
+  match.lossStreak = 0;
+  match.lastSurvived = false;
+  match.lastWinner = null;
+  match.lastReason = '';
+  state.kills = 0;
+  state.deaths = 0;
+  resetLoadout();
+  startRound();
+}
+
+function startRound() {
+  if (!match.active) return;
+  match.round++;
+  match.phase = 'freeze';
+  match.timer = match.freezeTime;
+
+  placePlayerAtSpawn();
+  if (match.round > 1 && match.lastSurvived) {
+    player.armor = clamp(player.armor, 0, 100);
+    for (const id in arsenal) arsenal[id].refill();
+    if (!owned.has(state.active)) state.active = 'p2000';
+    for (const k in weaponModels) weaponModels[k].visible = k === state.active;
+    clearDroppedMags();
+    handMag.visible = false;
+    layoutViewmodel();
+  } else {
+    player.armor = 0;
+    resetLoadout();
+  }
+  match.lastSurvived = false;
+
+  const spawns = world.botSpawns;
+  for (let i = 0; i < bots.length; i++) {
+    const b = bots[i];
+    const base = spawns[i % spawns.length];
+    const shift = i >= spawns.length ? ((i % 2) ? 0.9 : -0.9) : 0;
+    b.respawnEnabled = false;
+    b.respawn(player.pos, { x: base.x + shift, z: base.z + shift, yaw: base.yaw });
+  }
+
+  notify(`РАУНД ${match.round} · ЗАКУПКА · B — меню · $${match.money}`, 4200);
+  audio.click();
+  syncHUD(true);
+}
+
+function endRound(winner, reason) {
+  if (!match.active || match.phase !== 'live') return;
+  match.phase = 'over';
+  match.timer = match.overTime;
+  match.lastWinner = winner;
+  match.lastReason = reason;
+  match.lastSurvived = player.alive;
+
+  if (winner === 't') {
+    match.scoreT++;
+    match.money = clamp(match.money + 3250, 0, 16000);
+    match.lossStreak = 0;
+  } else {
+    match.scoreCT++;
+    match.lossStreak++;
+    const reward = 1400 + 500 * Math.min(match.lossStreak - 1, 4);
+    match.money = clamp(match.money + reward, 0, 16000);
+  }
+
+  const title = winner === 't' ? 'T ПОБЕДА' : 'CT ПОБЕДА';
+  const text = `РАУНД ${match.round} · ${title} · ${reason} · $${match.money}`;
+  notify(text, 4500);
+  if (winner === 't') audio.success(); else audio.error();
+  syncHUD(true);
+}
+
+function updateMatch(dt) {
+  if (!match.active) return;
+
+  if (match.phase === 'freeze') {
+    match.timer -= dt;
+    if (match.timer <= 0) {
+      match.timer = match.roundTime;
+      match.phase = 'live';
+      notify('В БОЙ! Уничтожьте всех противников', 2200);
+      audio.click();
+    }
+    return;
+  }
+
+  if (match.phase === 'live') {
+    match.timer -= dt;
+    let alive = 0;
+    for (const b of bots) if (b.alive) alive++;
+    if (alive === 0) endRound('t', 'все противники уничтожены');
+    else if (match.timer <= 0) endRound('ct', 'время вышло');
+    return;
+  }
+
+  if (match.phase === 'over') {
+    match.timer -= dt;
+    if (match.timer > 0) return;
+    if (match.scoreT >= match.maxWins || match.scoreCT >= match.maxWins) {
+      match.phase = 'matchover';
+      match.timer = match.matchOverTime;
+      const won = match.scoreT > match.scoreCT;
+      notify(won
+        ? `МАТЧ ВЫИГРАН · T ${match.scoreT} : ${match.scoreCT} CT`
+        : `МАТЧ ПРОИГРАН · T ${match.scoreT} : ${match.scoreCT} CT`, 6000);
+      if (won) audio.success(); else audio.error();
+      syncHUD(true);
+    } else {
+      startRound();
+    }
+    return;
+  }
+
+  if (match.phase === 'matchover') {
+    match.timer -= dt;
+    if (match.timer <= 0) startMatch();
+  }
+}
+
+function matchBuyAvailable() {
+  if (!match.active || match.phase !== 'freeze' || !player.alive) return false;
+  const s = world.playerSpawn;
+  return Math.hypot(player.pos.x - s.x, player.pos.z - s.z) <= 9;
+}
+
+function matchTimerText() {
+  if (!match.active) return '';
+  if (match.phase === 'freeze') {
+    const t = Math.max(0, Math.ceil(match.timer));
+    return `ЗАКУП ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+  if (match.phase === 'live') {
+    const t = Math.max(0, Math.ceil(match.timer));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+  if (match.phase === 'over') return 'ИТОГ РАУНДА';
+  if (match.phase === 'matchover') return 'МАТЧ ОКОНЧЕН';
+  return '';
+}
+
+function buyItem(id) {
+  if (!matchBuyAvailable()) {
+    notify('Закупка только в зоне спавна во время фризтайма', 2400);
+    audio.error();
+    return false;
+  }
+  if (id === 'armor') {
+    if (player.armor >= 100) { notify('Броня уже полная'); audio.error(); return false; }
+    if (match.money < 1000) { notify('Недостаточно денег'); audio.error(); return false; }
+    match.money -= 1000;
+    player.armor = 100;
+    notify('Куплено: кевлар + шлем');
+    audio.success();
+    syncHUD(true);
+    return true;
+  }
+  if (id === 'ammo') {
+    const ws = activeWeapon();
+    if (ws.def.melee) { notify('Для ножа патроны не нужны'); audio.error(); return false; }
+    if (match.money < 300) { notify('Недостаточно денег'); audio.error(); return false; }
+    match.money -= 300;
+    ws.refill();
+    notify(`Патроны: ${ws.def.name}`);
+    audio.success();
+    syncHUD(true);
+    return true;
+  }
+
+  const def = WEAPON_DEFS[id];
+  if (!def) return false;
+  if (owned.has(id)) {
+    switchWeapon(id);
+    notify('Уже куплено');
+    return false;
+  }
+  if (match.money < def.price) {
+    notify(`Не хватает $${def.price - match.money}`);
+    audio.error();
+    return false;
+  }
+  match.money -= def.price;
+  // В CS2 одновременно можно нести один «слот»: основное и пистолет.
+  for (const other of Array.from(owned)) {
+    if (other !== id && arsenal[other].def.slot === def.slot) owned.delete(other);
+  }
+  owned.add(id);
+  arsenal[id].refill();
+  switchWeapon(id);
+  notify(`Куплено: ${def.name} · −$${def.price}`);
+  audio.success();
+  syncHUD(true);
+  return true;
+}
+
+/* ================================================================== */
 /*  Уведомления и HUD                                                  */
 /* ================================================================== */
 
@@ -700,17 +993,35 @@ function syncHUD(force = false) {
   const reloading = ws.reloading || ws.manualReload;
   const hint = reloadHint(ws);
   const aliveEnemies = bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
+  const timerText = matchTimerText();
+  const buyable = matchBuyAvailable();
+  const buyHint = match.active && match.phase === 'freeze'
+    ? (buyable ? `B — МЕНЮ ЗАКУПКИ · $${match.money}` : 'ЗАКУПКА ТОЛЬКО В ЗОНЕ СПАВНА')
+    : '';
   const sig = [player.hp, player.armor, ws.id, ws.ammo, ws.reserve, reloading ? 1 : 0,
-    ws.reloadStage, hint, state.kills, state.deaths, aliveEnemies].join('|');
+    ws.reloadStage, hint, state.kills, state.deaths, aliveEnemies,
+    match.round, match.scoreT, match.scoreCT, match.money, match.phase, timerText, buyable ? 1 : 0].join('|');
   if (!force && sig === hudSig) return;
   hudSig = sig;
   hud.setHealth(player.hp, player.armor);
   hud.setAmmo(ws.def.name, melee ? '∞' : ws.ammo, melee ? '' : ws.reserve, reloading);
-  hud.setScore(state.kills, state.deaths, aliveEnemies);
+  hud.setMatch({
+    active: match.active,
+    round: match.round,
+    scoreT: match.scoreT,
+    scoreCT: match.scoreCT,
+    money: match.money,
+    timer: timerText,
+    phase: match.phase,
+    aliveEnemies,
+    buyHint,
+  });
   wrist.update(0, {
     name: ws.def.name, ammo: melee ? '∞' : ws.ammo, reserve: melee ? '' : ws.reserve,
     melee, hp: player.hp, armor: player.armor, reloading,
     hint, kills: state.kills, deaths: state.deaths,
+    round: match.round, scoreT: match.scoreT, scoreCT: match.scoreCT,
+    money: match.money, timer: timerText, buyHint, matchActive: match.active,
   });
 }
 
@@ -854,6 +1165,10 @@ function hitBotResult(bot, dmg, head, point) {
   audio.hit(head);
   if (died) {
     state.kills++;
+    if (match.active && match.phase === 'live') {
+      const reward = state.active === 'knife' ? 1500 : 300;
+      match.money = clamp(match.money + reward, 0, 16000);
+    }
     audio.kill();
     hud.addKill(bot.name, head);
     wrist.flash(`${bot.name} ликвидирован${head ? ' · в голову' : ''}`, 2.6);
@@ -864,6 +1179,7 @@ function hitBotResult(bot, dmg, head, point) {
 function tryShoot() {
   const ws = activeWeapon();
   if (!ws || !player.alive || menu3d.visible) return;
+  if (match.active && match.phase !== 'live') return;
   if (ws.manualReload || ws.reloading) return;
 
   const def = ws.def;
@@ -945,6 +1261,7 @@ function tryShoot() {
 function meleeAttack() {
   const ws = arsenal.knife;
   if (!ws || !player.alive || menu3d.visible) return;
+  if (match.active && match.phase !== 'live') return;
   if (ws.cooldown > 0) return;
 
   ws.cooldown = 60 / ws.def.rpm;
@@ -1031,10 +1348,15 @@ function die() {
   player.alive = false;
   player.hp = 0;
   state.deaths++;
-  player.respawnT = 2.8;
   player.vel.set(0, 0, 0);
   shotHeld = false;
-  notify('ВЫ ЛИКВИДИРОВАНЫ · респавн через 3 с', 2600);
+  if (match.active) {
+    player.respawnT = 0;
+    endRound('ct', 'вы ликвидированы');
+  } else {
+    player.respawnT = 2.8;
+    notify('ВЫ ЛИКВИДИРОВАНЫ · респавн через 3 с', 2600);
+  }
   hud.setHealth(0, player.armor);
   syncHUD(true);
 }
@@ -1072,8 +1394,10 @@ function btn(gp, i) {
 
 function updatePlayer(dt) {
   if (!player.alive) {
-    player.respawnT -= dt;
-    if (player.respawnT <= 0) respawnPlayer();
+    if (!match.active) {
+      player.respawnT -= dt;
+      if (player.respawnT <= 0) respawnPlayer();
+    }
     updateRig(dt);
     return;
   }
@@ -1258,12 +1582,16 @@ let vrTriggerHeld = false;
 function updateGame(dt) {
   const gdt = dt * (state.dev.slowmo ? 0.35 : 1);
 
+  updateMatch(gdt);
   updatePlayer(gdt);
 
+  const frozen = match.active && match.phase !== 'live';
   const ctx = {
     player,
     playerAlive: player.alive,
     onBotShoot: handleBotShoot,
+    frozen,
+    roundLive: match.active && match.phase === 'live',
   };
   for (const bot of bots) bot.update(gdt, ctx);
 
@@ -1463,6 +1791,7 @@ function updateXRInput() {
   if (edge('bB', btn(gpR, 5))) {
     audio.click();
     if (menu3d.visible) menu3d.close();
+    else if (match.active && match.phase === 'freeze') menu3d.open('buy');
     else menu3d.open('main');
   }
   if (edge('bA', btn(gpR, 4)) && !menu3d.visible && sim) reloadWeaponStart();
@@ -1511,7 +1840,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   for (const pair of xrPairs) pair.grip.visible = true;
   wrist.mesh.visible = true;
   setWeaponHost(true);
-  resetPlayer();
+  startMatch();
   hud.showDevHint(state.devUnlocked);
   menu3d.open('main');
   turnReady = true;
@@ -1553,7 +1882,7 @@ function setShadowResolution(n) {
 function resetPlayer() {
   player.alive = true;
   player.hp = 100;
-  player.armor = 50;
+  player.armor = 0;
   player.pos.set(world.playerSpawn.x, 0, world.playerSpawn.z);
   player.vel.set(0, 0, 0);
   player.yaw = world.playerSpawn.yaw;
@@ -1562,14 +1891,7 @@ function resetPlayer() {
   player.recoilYaw = 0;
   player.respawnT = 0;
   player.stepPhase = 0;
-  for (const id in arsenal) {
-    arsenal[id].refill();
-    arsenal[id].emptyClicked = false;
-  }
-  clearDroppedMags();
-  handMag.visible = false;
-  state.active = 'p2000';
-  for (const k in weaponModels) weaponModels[k].visible = k === state.active;
+  resetLoadout();
   state.kills = 0;
   state.deaths = 0;
   for (const b of bots) {
@@ -1577,6 +1899,7 @@ function resetPlayer() {
     b.alive = true;
     b.deadT = 0;
     b.respawnT = 0;
+    b.respawnEnabled = !match.active;
     b.respawn(player.pos);
   }
   hudSig = '';
@@ -1585,18 +1908,18 @@ function resetPlayer() {
 
 function startFlat() {
   audio.ensure();
-  resetPlayer();
   state.started = true;
   state.paused = false;
+  startMatch();
   $('overlay').classList.add('closed');
   hud.show();
   syncHUD(true);
   requestLock();
-  notify('Цель: зачистить A и B. Противники возрождаются.', 3000);
 }
 
 function pauseGame() {
   if (!state.started || state.inVR) return;
+  if (!$('buymenu').classList.contains('hidden')) return;
   state.paused = true;
   shotHeld = false;
   $('pause').classList.remove('hidden');
@@ -1618,15 +1941,97 @@ function exitToMenu() {
   state.paused = true;
   state.kills = 0;
   state.deaths = 0;
+  match.active = false;
+  match.phase = 'idle';
   shotHeld = false;
   $('pause').classList.add('hidden');
   $('devpanel').classList.add('hidden');
+  closeBuyMenu(false);
   $('overlay').classList.remove('closed');
   hud.hide();
   resetPlayer();
   if (document.pointerLockElement) {
     ignoreUnlock = true;
     document.exitPointerLock();
+  }
+}
+
+/* ================================================================== */
+/*  Меню закупки (ПК)                                                  */
+/* ================================================================== */
+
+function renderBuyMenu() {
+  const list = $('buy-list');
+  if (!list) return;
+  const available = matchBuyAvailable();
+  const moneyEl = $('buy-money');
+  if (moneyEl) moneyEl.textContent = String(match.money);
+  const sub = $('buy-sub');
+  if (sub) {
+    sub.textContent = match.active
+      ? `Раунд ${match.round} · ${matchTimerText()}${available ? '' : ' · закупка недоступна вне зоны спавна'}`
+      : 'Матч не начат';
+  }
+
+  let html = '';
+  let group = '';
+  for (const item of BUY_ITEMS) {
+    if (item.group !== group) {
+      group = item.group;
+      html += `<div class="buy-group">${group}</div>`;
+    }
+    const isOwned = owned.has(item.id);
+    const inHands = state.active === item.id;
+    let disabled = !available;
+    let note = '';
+    if (item.id === 'armor') {
+      if (player.armor >= 100) { disabled = true; note = 'куплено'; }
+      else note = `${Math.round(player.armor)} → 100`;
+    } else if (item.id === 'ammo') {
+      if (activeWeapon().def.melee) { disabled = true; note = 'недоступно'; }
+      else note = activeWeapon().def.name;
+    } else if (isOwned) {
+      if (inHands) { disabled = true; note = 'в руках'; }
+      else note = 'надеть';
+    } else if (match.money < item.price) {
+      disabled = true; note = 'нет денег';
+    }
+    if (!available) note = 'не сейчас';
+    html += `<button class="buy-item${inHands ? ' active' : ''}${disabled ? ' disabled' : ''}" data-buy="${item.id}"${disabled ? ' disabled' : ''}>` +
+      `<span class="bi-name">${item.name}</span>` +
+      `<span class="bi-sub">${item.sub}</span>` +
+      `<span class="bi-price">${item.price ? '$' + item.price : 'БЕСПЛАТНО'}</span>` +
+      `<span class="bi-note">${note}</span>` +
+      `</button>`;
+  }
+  list.innerHTML = html;
+}
+
+function openBuyMenu() {
+  if (!match.active) { notify('Сначала начните матч'); return; }
+  if (!matchBuyAvailable()) {
+    notify('Закупка доступна в зоне спавна во время фризтайма', 2600);
+    return;
+  }
+  renderBuyMenu();
+  $('pause').classList.add('hidden');
+  $('buymenu').classList.remove('hidden');
+  if (!state.inVR) {
+    state.paused = true;
+    shotHeld = false;
+    ignoreUnlock = true;
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  audio.click();
+}
+
+function closeBuyMenu(resume = true) {
+  const el = $('buymenu');
+  if (el) el.classList.add('hidden');
+  if (resume && state.started && !state.inVR) {
+    state.paused = false;
+    ignoreUnlock = false;
+    requestLock();
   }
 }
 
@@ -1751,6 +2156,15 @@ $('pause-dev').addEventListener('click', () => {
 });
 $('pause-exit').addEventListener('click', exitToMenu);
 
+/* --- закупка на ПК --- */
+$('buy-close').addEventListener('click', () => closeBuyMenu(true));
+$('buy-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-buy]');
+  if (!btn || btn.disabled) return;
+  buyItem(btn.dataset.buy);
+  renderBuyMenu();
+});
+
 /* ================================================================== */
 /*  Клавиатура и мышь                                                  */
 /* ================================================================== */
@@ -1771,15 +2185,21 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
 
   if (e.code === 'KeyR') reloadWeapon();
-  if (e.code === 'Digit1') switchWeapon('ak47');
-  if (e.code === 'Digit2') switchWeapon('p2000');
+  if (e.code === 'KeyB') {
+    if (!state.started || state.inVR) return;
+    if ($('buymenu').classList.contains('hidden')) openBuyMenu();
+    else closeBuyMenu(true);
+  }
+  if (e.code === 'Digit1') equipSlot(1);
+  if (e.code === 'Digit2') equipSlot(2);
   if (e.code === 'Digit3') switchWeapon('knife');
   if (e.code === 'KeyF') {
     if ($('devpanel').classList.contains('hidden')) openDevPanel();
     else closeDevPanel();
   }
   if (e.code === 'Escape') {
-    if (!$('devpanel').classList.contains('hidden')) closeDevPanel();
+    if (!$('buymenu').classList.contains('hidden')) closeBuyMenu(true);
+    else if (!$('devpanel').classList.contains('hidden')) closeDevPanel();
   }
 
   if (state.devUnlocked) {
@@ -1905,6 +2325,12 @@ function frame() {
       reloading: ws.reloading || ws.manualReload,
       hint: reloadHint(ws),
       kills: state.kills, deaths: state.deaths,
+      round: match.round, scoreT: match.scoreT, scoreCT: match.scoreCT,
+      money: match.money, timer: matchTimerText(),
+      buyHint: match.active && match.phase === 'freeze'
+        ? (matchBuyAvailable() ? `ЗАКУПКА: B · $${match.money}` : 'ИДИТЕ НА СПАВН ДЛЯ ЗАКУПА')
+        : '',
+      matchActive: match.active,
     });
   }
 
@@ -1954,10 +2380,22 @@ window.__game = {
   bots,
   world,
   arsenal,
+  owned,
   menu3d,
   camera,
   renderer,
   scene,
+  hud,
+  match,
+  buyItems: BUY_ITEMS,
+  buy: buyItem,
+  buyAvailable: matchBuyAvailable,
+  startMatch,
+  endRound,
+  updateMatch,
+  openBuy: openBuyMenu,
+  closeBuy: closeBuyMenu,
+  setMoney: (n) => { match.money = clamp(n, 0, 16000); syncHUD(true); },
   xr: {
     pairs: xrPairs,
     bind: (i, src) => bindController(xrPairs[i], src),
@@ -1987,6 +2425,7 @@ window.__game = {
   spawnBot: spawnBotRandom,
   nuke: nukeBots,
   heal: healPlayer,
+  damage: damagePlayer,
   shoot: tryShoot,
   respawn: respawnPlayer,
   reload: {

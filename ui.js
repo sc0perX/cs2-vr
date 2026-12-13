@@ -14,9 +14,13 @@ export class HUD {
     this.ammo = $('ammo');
     this.reserve = $('ammo-reserve');
     this.weapon = $('weapon-name');
-    this.kills = $('score-kills');
-    this.deaths = $('score-deaths');
+    this.tScore = $('score-t');
+    this.ctScore = $('score-ct');
+    this.roundLabel = $('round-label');
+    this.roundTimer = $('round-timer');
+    this.money = $('money');
     this.enemies = $('enemy-count');
+    this.buyHint = $('buy-hint');
     this.feed = $('killfeed');
     this.crosshair = $('crosshair');
     this.hitmarkerEl = $('hitmarker');
@@ -52,10 +56,22 @@ export class HUD {
     }
   }
 
-  setScore(kills, deaths, enemies) {
-    this.kills.textContent = kills;
-    this.deaths.textContent = deaths;
-    if (enemies != null) this.enemies.textContent = 'Противников: ' + enemies;
+  setMatch(data) {
+    if (this.tScore) this.tScore.textContent = data.scoreT ?? 0;
+    if (this.ctScore) this.ctScore.textContent = data.scoreCT ?? 0;
+    if (this.roundLabel) {
+      this.roundLabel.textContent = data.active
+        ? (data.phase === 'matchover' ? 'МАТЧ' : 'РАУНД ' + data.round)
+        : 'DUST II';
+    }
+    if (this.roundTimer) this.roundTimer.textContent = data.timer || '';
+    if (this.money) this.money.textContent = '$ ' + (data.money ?? 0);
+    if (this.enemies) this.enemies.textContent = 'Противников: ' + (data.aliveEnemies ?? 0);
+    if (this.buyHint) {
+      const hint = data.buyHint || '';
+      this.buyHint.textContent = hint;
+      this.buyHint.classList.toggle('hidden', !hint);
+    }
   }
 
   addKill(text, head = false) {
@@ -234,6 +250,7 @@ export class VrMenu {
   action(id) {
     switch (id) {
       case 'resume': this.close(); this.cb.resume?.(); break;
+      case 'buy': this.open('buy'); break;
       case 'dev': this.open(this.cb.isDevUnlocked?.() ? 'dev' : 'password'); break;
       case 'settings': this.open('settings'); break;
       case 'back': this.open('main'); break;
@@ -284,6 +301,11 @@ export class VrMenu {
           this.redraw();
           break;
         }
+        if (id.startsWith('buy-')) {
+          this.cb.buy?.(id.slice(4));
+          this.redraw();
+          break;
+        }
         this.cb.extra?.(id);
         break;
     }
@@ -318,6 +340,7 @@ export class VrMenu {
     c.fillRect(52, 108, CW - 104, 2);
 
     if (this.screen === 'main') this.drawMain(c);
+    else if (this.screen === 'buy') this.drawBuy(c);
     else if (this.screen === 'password') this.drawPassword(c);
     else if (this.screen === 'dev') this.drawDev(c);
     else if (this.screen === 'settings') this.drawSettings(c);
@@ -335,22 +358,67 @@ export class VrMenu {
     c.fillStyle = '#f3eadb';
     c.font = '900 58px "Segoe UI", Arial, sans-serif';
     c.textAlign = 'left';
-    c.fillText('ГЛАВНОЕ МЕНЮ', 52, 196);
+    c.fillText('ГЛАВНОЕ МЕНЮ', 52, 190);
     c.fillStyle = '#9a9387';
-    c.font = '600 17px "Segoe UI", Arial, sans-serif';
-    c.fillText('Тренировка с ботами · 5 противников · бесконечные респавны', 52, 228);
+    c.font = '600 16px "Segoe UI", Arial, sans-serif';
+    c.fillText('Соревновательный матч · до 13 побед · экономика и закупка', 52, 220);
 
+    const bs = this.cb.buyState?.() || {};
+    const buySub = !bs.active
+      ? 'матч не начат'
+      : (bs.phase === 'freeze'
+        ? (bs.available ? `раунд ${bs.round} · $${bs.money}` : 'вернитесь на спавн')
+        : 'доступно во фризтайм');
     const items = [
+      ['buy', 'ЗАКУПКА', buySub],
       ['resume', 'ПРОДОЛЖИТЬ', 'вернуться в бой'],
       ['dev', 'РЕЖИМ РАЗРАБОТЧИКА', 'нужен пароль'],
       ['settings', 'НАСТРОЙКИ', 'поворот и звук'],
       ['exit', 'ВЫЙТИ ИЗ VR', 'завершить сессию'],
     ];
-    let y = 272;
+    let y = 260;
     for (const [id, label, sub] of items) {
-      this.button(c, id, 52, y, CW - 104, 84, label, sub);
-      y += 98;
+      this.button(c, id, 52, y, CW - 104, 78, label, sub);
+      y += 90;
     }
+  }
+
+  drawBuy(c) {
+    const bs = this.cb.buyState?.() || {};
+    const items = this.cb.buyItems || [];
+    c.fillStyle = '#f3eadb';
+    c.font = '900 46px "Segoe UI", Arial, sans-serif';
+    c.textAlign = 'left';
+    c.fillText('ЗАКУПКА', 52, 166);
+    c.fillStyle = bs.available ? '#65e08a' : '#ff9e2c';
+    c.font = '700 16px "Segoe UI", Arial, sans-serif';
+    c.fillText(bs.active
+      ? `РАУНД ${bs.round} · $${bs.money} · ${bs.timer}${bs.available ? '' : ' · ВНЕ ЗОНЫ ЗАКУПА'}`
+      : 'МАТЧ НЕ НАЧАТ', 52, 194);
+
+    const bw = 440, bh = 64, gapX = 40, gapY = 12;
+    const startX = 52, startY = 214;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const col = i % 2, row = (i / 2) | 0;
+      const isOwned = bs.owned ? bs.owned.has(item.id) : false;
+      const active = bs.activeId === item.id;
+      let note;
+      if (!bs.available) note = 'НЕ СЕЙЧАС';
+      else if (active) note = 'В РУКАХ';
+      else if (item.id === 'armor' && bs.armor >= 100) note = 'КУПЛЕНО';
+      else if (isOwned) note = 'НАДЕТЬ';
+      else if ((bs.money ?? 0) < item.price) note = 'НЕТ ДЕНЕГ';
+      else note = item.price ? '$' + item.price : 'БЕСПЛАТНО';
+      const label = `${item.name}  ${note}`;
+      this.button(c, 'buy-' + item.id, startX + col * (bw + gapX), startY + row * (bh + gapY), bw, bh, label, item.sub);
+    }
+
+    c.fillStyle = '#8f887c';
+    c.font = '600 13px "Segoe UI", Arial, sans-serif';
+    c.textAlign = 'center';
+    c.fillText('Покупки списываются с баланса · купленное оружие заменяет слот', CW / 2, 580);
+    this.button(c, 'back', 52, 610, 240, 56, 'НАЗАД', '');
   }
 
   drawPassword(c) {
@@ -531,7 +599,10 @@ export class WristHUD {
     this.time += dt;
     if (this.messageT > 0) this.messageT -= dt;
 
-    const sig = [data.name, data.ammo, data.reserve, data.hp, data.armor, Math.round(data.reloading), data.hint || '', data.kills, data.deaths, this.message, this.messageT > 0 ? 1 : 0].join('|');
+    const sig = [data.name, data.ammo, data.reserve, data.hp, data.armor, Math.round(data.reloading), data.hint || '',
+      data.kills, data.deaths, data.round, data.scoreT, data.scoreCT, data.money, data.timer || '',
+      data.buyHint || '', data.matchActive ? 1 : 0,
+      this.message, this.messageT > 0 ? 1 : 0].join('|');
     if (sig === this.signature) return;
     this.signature = sig;
 
@@ -577,13 +648,21 @@ export class WristHUD {
     c.textAlign = 'left';
     c.fillStyle = '#6f6a60';
     c.font = '700 15px "Segoe UI", Arial, sans-serif';
-    c.fillText('УБИЙСТВА', 46, 186);
-    c.fillText('СМЕРТИ', 210, 186);
+    c.fillText(data.matchActive ? 'РАУНД ' + (data.round || 0) : 'DUST II', 46, 186);
+    c.textAlign = 'right';
+    c.fillStyle = '#65e08a';
+    c.font = '800 20px "Segoe UI", Arial, sans-serif';
+    c.fillText('$' + (data.money ?? 0), 478, 187);
+    c.textAlign = 'left';
     c.fillStyle = '#ffd27a';
-    c.font = '900 34px "Segoe UI", Arial, sans-serif';
-    c.fillText(data.kills, 46, 224);
+    c.font = '900 30px "Segoe UI", Arial, sans-serif';
+    c.fillText('T ' + (data.scoreT ?? 0), 46, 224);
     c.fillStyle = '#9aa7b5';
-    c.fillText(data.deaths, 210, 224);
+    c.fillText('CT ' + (data.scoreCT ?? 0), 152, 224);
+    c.textAlign = 'right';
+    c.fillStyle = '#f0cf9a';
+    c.font = '800 18px "Segoe UI", Arial, sans-serif';
+    c.fillText(data.timer || '', 478, 222);
 
     if (this.messageT > 0) {
       c.fillStyle = 'rgba(255,158,44,0.14)';
@@ -601,11 +680,20 @@ export class WristHUD {
       c.font = '800 17px "Segoe UI", Arial, sans-serif';
       c.textAlign = 'center';
       c.fillText(data.hint, 256, 278);
+    } else if (data.buyHint) {
+      c.fillStyle = 'rgba(101,224,138,0.14)';
+      this.round(c, 24, 246, 464, 50, 10); c.fill();
+      c.strokeStyle = 'rgba(101,224,138,0.5)'; c.lineWidth = 2;
+      this.round(c, 24, 246, 464, 50, 10); c.stroke();
+      c.fillStyle = '#a9f0c0';
+      c.font = '800 17px "Segoe UI", Arial, sans-serif';
+      c.textAlign = 'center';
+      c.fillText(data.buyHint, 256, 278);
     } else {
       c.fillStyle = '#5f5a52';
       c.font = '600 15px "Segoe UI", Arial, sans-serif';
       c.textAlign = 'center';
-      c.fillText('A — перезарядка · LT — магазин · X — оружие · Y — dev', 256, 272);
+      c.fillText(data.matchActive ? 'B — закупка · A — перезарядка · X — оружие' : 'A — перезарядка · LT — магазин · X — оружие', 256, 272);
     }
     this.texture.needsUpdate = true;
   }

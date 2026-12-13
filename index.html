@@ -53,7 +53,19 @@
   .sb-team.t{ color:var(--t); }
   .sb-team.ct{ color:var(--ct); }
   .sb-team b{ font-size:19px; color:#fff; font-weight:800; letter-spacing:0; }
-  .sb-mid{ display:flex; align-items:center; padding:0 13px; border-left:1px solid var(--line); border-right:1px solid var(--line); color:var(--muted); font:600 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.14em; }
+  .sb-mid{ display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; padding:0 13px; border-left:1px solid var(--line); border-right:1px solid var(--line); color:var(--muted); font:600 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.14em; }
+  #round-timer{ color:var(--sand-2); font-weight:800; letter-spacing:.08em; }
+  #hud-meta{
+    display:flex; align-items:center; gap:14px; padding:4px 10px; border-radius:999px;
+    border:1px solid var(--line); background:rgba(8,11,12,.55); backdrop-filter:blur(6px);
+    font:600 10px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.12em; text-transform:uppercase;
+  }
+  #money{ color:var(--ok); font-weight:800; letter-spacing:.04em; }
+  #buy-hint{
+    margin-top:2px; padding:5px 14px; border-radius:999px; border:1px solid rgba(101,224,138,.45);
+    background:rgba(101,224,138,.12); color:#a9f0c0; font:700 10.5px/1.2 ui-monospace, Consolas, monospace;
+    letter-spacing:.1em; text-transform:uppercase; animation:pulse 2s infinite;
+  }
   #enemy-count{
     font:600 10.5px/1.2 ui-monospace, Consolas, monospace; letter-spacing:.14em;
     color:var(--muted); text-transform:uppercase; text-shadow:0 1px 4px #000;
@@ -277,7 +289,44 @@
   .modal .close-row{ display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   .dev-pass{ color:var(--muted); font-size:11px; margin-top:10px; }
 
-  body.xr #overlay, body.xr #pause, body.xr #devpanel,
+  /* ================= МЕНЮ ЗАКУПКИ ================= */
+  #buymenu{
+    position:fixed; inset:0; z-index:45; display:grid; place-items:center; padding:22px;
+    background:rgba(3,5,6,.72); backdrop-filter:blur(8px);
+  }
+  .buy-card{
+    width:min(760px,100%); max-height:92vh; overflow:auto; border-radius:16px; border:1px solid var(--line);
+    background:linear-gradient(165deg, rgba(22,26,27,.99), rgba(9,11,12,.99));
+    box-shadow:0 30px 100px rgba(0,0,0,.8); padding:22px 24px 18px;
+  }
+  .buy-head{ display:flex; align-items:flex-start; justify-content:space-between; gap:18px; margin-bottom:14px; }
+  .buy-head h2{ margin:0; font-size:24px; letter-spacing:.02em; }
+  .buy-head .sub{ margin:4px 0 0; color:var(--muted); font-size:11.5px; letter-spacing:.04em; }
+  .buy-balance{ font:700 12px/1 ui-monospace, Consolas, monospace; color:var(--muted); letter-spacing:.14em; }
+  .buy-balance b{ display:block; margin-top:6px; color:var(--ok); font-size:26px; letter-spacing:0; text-align:right; }
+  .buy-list{ display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .buy-group{
+    grid-column:1/-1; margin-top:6px; padding-bottom:4px; border-bottom:1px solid rgba(255,255,255,.07);
+    color:var(--sand); font:700 9.5px/1 ui-monospace, Consolas, monospace; letter-spacing:.2em;
+  }
+  .buy-item{
+    position:relative; display:grid; grid-template-columns:1fr auto; gap:2px 10px; text-align:left;
+    padding:9px 12px 10px; border-radius:9px; cursor:pointer; color:#e9e1d3;
+    border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.03);
+    transition:background .15s, border-color .15s, transform .1s;
+  }
+  .buy-item:hover:not(:disabled){ background:rgba(255,158,44,.13); border-color:rgba(255,158,44,.5); }
+  .buy-item:active:not(:disabled){ transform:translateY(1px); }
+  .buy-item.active{ border-color:rgba(101,224,138,.5); background:rgba(101,224,138,.1); }
+  .buy-item.disabled{ opacity:.42; cursor:not-allowed; }
+  .bi-name{ font-size:13.5px; font-weight:800; }
+  .bi-price{ font:800 12px/1 ui-monospace, Consolas, monospace; color:var(--sand-2); align-self:center; }
+  .bi-sub{ font-size:10.5px; color:var(--muted); }
+  .bi-note{ font:700 9px/1 ui-monospace, Consolas, monospace; letter-spacing:.1em; color:var(--ok); text-align:right; align-self:end; text-transform:uppercase; }
+  .buy-foot{ display:flex; align-items:center; justify-content:space-between; gap:14px; margin-top:14px; padding-top:12px; border-top:1px solid rgba(255,255,255,.07); }
+  .buy-foot span{ color:var(--muted); font-size:10.5px; }
+
+  body.xr #overlay, body.xr #pause, body.xr #devpanel, body.xr #buymenu,
   body.xr #hud, body.xr #damage-flash, body.xr #crosshair{ display:none !important; }
 
   @media (max-width: 620px){
@@ -296,11 +345,15 @@
   <div id="hud" class="hidden">
     <div id="hud-top">
       <div class="scoreboard">
-        <div class="sb-team t">T <b id="score-kills">0</b></div>
-        <div class="sb-mid">DUST II</div>
-        <div class="sb-team ct"><b id="score-deaths">0</b> CT</div>
+        <div class="sb-team t">T <b id="score-t">0</b></div>
+        <div class="sb-mid"><span id="round-label">DUST II</span><span id="round-timer"></span></div>
+        <div class="sb-team ct"><b id="score-ct">0</b> CT</div>
       </div>
-      <div id="enemy-count">Противников: 5</div>
+      <div id="hud-meta">
+        <span id="money">$ 800</span>
+        <span id="enemy-count">Противников: 5</span>
+      </div>
+      <div id="buy-hint" class="hidden"></div>
     </div>
 
     <div id="hp-block">
@@ -329,13 +382,31 @@
 
   <div id="damage-flash"></div>
 
+  <!-- ================= ЗАКУПКА ================= -->
+  <div id="buymenu" class="hidden">
+    <div class="buy-card">
+      <div class="buy-head">
+        <div>
+          <h2>ЗАКУПКА</h2>
+          <p class="sub" id="buy-sub">Раунд 1 · закупка</p>
+        </div>
+        <div class="buy-balance">БАЛАНС<b id="buy-money">800</b></div>
+      </div>
+      <div class="buy-list" id="buy-list"></div>
+      <div class="buy-foot">
+        <span>Покупки доступны во фризтайм в зоне спавна · одно основное оружие и один пистолет</span>
+        <button id="buy-close" class="btn primary small">ЗАКРЫТЬ · B</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= СТАРТОВОЕ МЕНЮ ================= -->
   <div id="overlay">
     <div class="card">
       <div class="brand"><span class="dot"></span> WebXR · Dust II · standalone</div>
       <h1>CS2 <span>VR</span><small>Операция «Песчаная буря»</small></h1>
       <p class="lead">
-        Тактический шутер в шлеме: <b>de_dust2</b>, два ствола, боты и режим разработчика.
+        Тактический шутер в шлеме: <b>de_dust2</b>, арсенал, экономика и раунды с закупкой.
         Работает автономно в <b>Pico 4</b> прямо в браузере — без компьютера и проводов.
       </p>
 
@@ -385,6 +456,7 @@
         <span><kbd>WASD</kbd> ходьба</span>
         <span><kbd>ЛКМ</kbd> огонь</span>
         <span><kbd>R</kbd> перезарядка</span>
+        <span><kbd>B</kbd> закупка</span>
         <span><kbd>Shift</kbd> бег</span>
         <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> оружие / нож</span>
         <span><kbd>Space</kbd> прыжок</span>
@@ -396,7 +468,7 @@
       <p class="note">
         В шлеме: левый стик — ходьба, правый — поворот, <b>trigger</b> — огонь,
         <b>A</b> — перезарядка (магазин падает, новый берётся с пояса <b>левым trigger</b>),
-        <b>B</b> — меню, <b>X</b> — смена оружия, <b>Y</b> — режим разработчика.
+        <b>B</b> — меню и закупка, <b>X</b> — смена оружия, <b>Y</b> — режим разработчика.
         После пустого магазина передёрните затвор: <b>A</b> или левый trigger.
       </p>
     </div>
@@ -450,7 +522,7 @@
   <div id="pause" class="hidden">
     <div class="modal" style="width:min(420px,100%)">
       <h2>ПАУЗА</h2>
-      <p class="sub">DUST II · тренировка с ботами</p>
+      <p class="sub">DUST II · соревновательный матч · до 13 побед</p>
       <div style="display:grid;gap:8px">
         <button id="pause-resume" class="btn primary">Продолжить</button>
         <button id="pause-dev" class="btn ghost">Режим разработчика</button>

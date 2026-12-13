@@ -23,6 +23,7 @@ export class Bot {
     this.alive = true;
     this.deadT = 0;
     this.respawnT = 0;
+    this.respawnEnabled = true;
     this.fireTimer = rand(1.0, 2.2);
     this.strafeT = rand(0.5, 2);
     this.strafeDir = Math.random() < 0.5 ? -1 : 1;
@@ -146,9 +147,9 @@ export class Bot {
     return false;
   }
 
-  respawn(playerPos) {
+  respawn(playerPos, spawnOverride = null) {
     const spots = this.world.botSpawns.filter((s) => Math.hypot(s.x - playerPos.x, s.z - playerPos.z) > 18);
-    const s = spots.length ? spots[randInt(0, spots.length - 1)] : this.world.botSpawns[0];
+    const s = spawnOverride || (spots.length ? spots[randInt(0, spots.length - 1)] : this.world.botSpawns[0]);
     this.spawn = s;
     this.pos.set(s.x, 0, s.z);
     this.yaw = s.yaw || 0;
@@ -174,13 +175,19 @@ export class Bot {
       this.group.position.y = -k * 0.12;
       this.flash.visible = false;
       if (this.deadT > 1.6) this.group.visible = false;
-      if (this.deadT > this.respawnT) this.respawn(player.pos);
+      if (this.respawnEnabled && this.deadT > this.respawnT) this.respawn(player.pos);
       return;
     }
 
     this.group.position.copy(this.pos);
     this.group.rotation.y = this.yaw;
     this.group.position.y = 0;
+
+    // фризтайм и конец раунда: боты стоят на местах
+    if (ctx.frozen) {
+      this.flash.visible = false;
+      return;
+    }
 
     // вспышка урона
     this.flashT = Math.max(-1, this.flashT - dt);
