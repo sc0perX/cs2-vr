@@ -400,6 +400,22 @@ export function buildWorld(scene, opts = {}) {
   dust.frustumCulled = false;
   scene.add(dust);
 
+  /* ------------------- Оптимизация статики ------------------- */
+  // Мелкие декоративные детали не отбрасывают тень — это заметно снижает
+  // стоимость shadow pass в VR, не влияя на картинку.
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const g = o.geometry;
+    if (g && !g.boundingSphere) g.computeBoundingSphere();
+    const r = g?.boundingSphere?.radius || 0;
+    const cheap = !!(o.material && (o.material.transparent || o.material.isSpriteMaterial));
+    if (cheap || r < 0.45) o.castShadow = false;
+  });
+
+  // Склеиваем статичные меши по материалу: вместо ~150 draw call
+  // получаем несколько крупных. Для Pico 4 это главный выигрыш по CPU.
+  mergeStaticMeshes(scene);
+
   /* ------------------------- Коллайдеры ------------------------- */
   const world = {
     colliders,
@@ -546,4 +562,78 @@ export function buildWorld(scene, opts = {}) {
   };
 
   return world;
+}
+
+/**
+ * Склейка статических мешей с одинаковым материалом и флагами теней.
+ * Убирает львиную долю draw call'ов карты без внешних ассетов.
+ */
+function mergeStaticMeshes(scene) {
+  scene.updateMatrixWorld(true);
+  const buckets = new Map();
+  const remove = [];
+
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.userData.noMerge) return;
+    if (Array.isArray(o.material)) return;
+    const g = o.geometry;
+    if (!g || !g.index) return;
+    if (!g.attributes.position || !g.attributes.normal || !g.attributes.uv) return;
+    const key = [o.material.uuid, o.castShadow ? 1 : 0, o.receiveShadow ? 1 : 0].join('|');
+    let b = buckets.get(key);
+    if (!b) {
+      b = { mat: o.material, cast: o.castShadow, receive: o.receiveShadow, list: [] };
+      buckets.set(key, b);
+    }
+    b.list.push(o);
+  });
+
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const nm = new THREE.Matrix3();
+
+  for (const b of buckets.values()) {
+    if (b.list.length < 2) continue;
+    const pos = [], norm = [], uv = [], idx = [];
+    let vertOff = 0;
+
+    for (const m of b.list) {
+      const g = m.geometry;
+      const p = g.attributes.position;
+      const no = g.attributes.normal;
+      const u = g.attributes.uv;
+      nm.getNormalMatrix(m.matrixWorld);
+      for (let i = 0; i < p.count; i++) {
+        v.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld);
+        pos.push(v.x, v.y, v.z);
+        n.fromBufferAttribute(no, i).applyMatrix3(nm).normalize();
+        norm.push(n.x, n.y, n.z);
+        uv.push(u.getX(i), u.getY(i));
+      }
+      const ix = g.index.array;
+      for (let i = 0; i < ix.length; i++) idx.push(ix[i] + vertOff);
+      vertOff += p.count;
+    }
+
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    merged.setIndex(idx.length > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+    merged.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(merged, b.mat);
+    mesh.castShadow = b.cast;
+    mesh.receiveShadow = b.receive;
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
+    remove.push(...b.list);
+  }
+
+  for (const m of remove) {
+    const parent = m.parent;
+    if (!parent) continue;
+    parent.remove(m);
+  }
 }

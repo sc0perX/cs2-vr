@@ -9,7 +9,7 @@
  */
 import * as THREE from './vendor/three.module.js';
 import { buildWorld } from './map.js';
-import { createWeaponModel, WeaponState } from './weapons.js';
+import { createWeaponModel, createMagazineModel, WeaponState } from './weapons.js';
 import { Bot } from './bots.js';
 import { HUD, VrMenu, WristHUD } from './ui.js';
 import { AudioFX } from './audio.js';
@@ -222,6 +222,7 @@ function layoutViewmodel(vr = state.inVR) {
 
 function switchWeapon(id) {
   if (id === state.active || !arsenal[id]) return;
+  cancelManualReload(activeWeapon());
   state.active = id;
   for (const k in weaponModels) weaponModels[k].visible = k === id;
   weaponKick = 0.6;
@@ -246,11 +247,380 @@ function reloadWeapon() {
   if (ws.startReload()) audio.reloadStart();
 }
 
+/* ================================================================== */
+/*  Магазины: пояс, рука, физика выпавших                              */
+/* ================================================================== */
+
+const MAG_RADIUS = 0.058;
+const MAG_HALF = 0.105;
+
+// магазин на поясе (левое бедро), виден только в VR
+const beltAnchor = new THREE.Group();
+beltAnchor.position.set(-0.245, 0.96, -0.03);
+beltAnchor.rotation.set(0.35, 0.15, 0.55);
+rig.add(beltAnchor);
+
+const beltModels = {
+  ak47: createMagazineModel('ak47'),
+  p2000: createMagazineModel('p2000'),
+};
+for (const id in beltModels) {
+  beltModels[id].visible = false;
+  beltAnchor.add(beltModels[id]);
+}
+
+// магазин в левой руке
+const handMag = new THREE.Group();
+handMag.visible = false;
+scene.add(handMag);
+const handModels = {
+  ak47: createMagazineModel('ak47'),
+  p2000: createMagazineModel('p2000'),
+};
+for (const id in handModels) {
+  handModels[id].visible = false;
+  handMag.add(handModels[id]);
+}
+
+// выпавшие магазины с собственной физикой
+const magBodies = [];
+const _magWellPos = new THREE.Vector3();
+const _handPos = new THREE.Vector3();
+const _beltPos = new THREE.Vector3();
+const _ctrlQ = new THREE.Quaternion();
+const _spinQ = new THREE.Quaternion();
+const _spinAxis = new THREE.Vector3();
+
+/* ================================================================== */
+/*  Ручная перезарядка в VR                                            */
+/*  idle → drop → belt → hand → rack → idle                            */
+/* ================================================================== */
+
+const RELOAD_HINTS = {
+  drop: 'МАГАЗИН ВЫПАЛ…',
+  belt: 'ВОЗЬМИТЕ МАГАЗИН С ПОЯСА · TRIGGER',
+  hand: 'ВСТАВЬТЕ МАГАЗИН В ОРУЖИЕ',
+  rack: 'ПЕРЕДЁРНИТЕ ЗАТВОР · A / ЛЕВЫЙ TRIGGER',
+  racking: 'ПЕРЕДЁРГИВАЕМ ЗАТВОР…',
+};
+
+function reloadHint(ws = activeWeapon()) {
+  if (!ws || !ws.manualReload) return '';
+  return RELOAD_HINTS[ws.reloadStage] || '';
+}
+
+function magWellWorld(out = new THREE.Vector3()) {
+  const model = activeModel();
+  return model.userData.magWell.getWorldPosition(out);
+}
+
+function updateReloadVisuals() {
+  const ws = activeWeapon();
+  const inVR = state.inVR;
+  const id = ws.def.melee ? null : ws.id;
+  const stage = ws.reloadStage;
+
+  for (const k in beltModels) {
+    beltModels[k].visible = inVR && stage === 'belt' && k === id;
+  }
+  handMag.visible = inVR && stage === 'hand' && !!id;
+  for (const k in handModels) handModels[k].visible = k === id;
+
+  const model = activeModel();
+  for (const part of model.userData.magParts) part.visible = !ws.manualReload;
+
+  const slide = model.userData.slide;
+  if (slide) {
+    let pull = 0;
+    if (stage === 'racking' && ws.stageT > 0) {
+      const p = clamp(1 - ws.stageT / (ws.rackDur || 0.42), 0, 1);
+      pull = Math.sin(p * Math.PI);
+    }
+    slide.position.z = model.userData.slideZ + pull * 0.055;
+  }
+}
+
+function cancelManualReload(ws) {
+  if (!ws || ws.reloadStage === 'idle') return;
+  // Если магазин уже вставлен и остался только затвор — считаем, что
+  // перезарядку завершили, иначе оружие навсегда останется заблокированным.
+  if (ws.slideLocked && (ws.reloadStage === 'rack' || ws.reloadStage === 'racking')) {
+    ws.slideLocked = false;
+  }
+  ws.reloadStage = 'idle';
+  ws.manualReload = false;
+  ws.stageT = 0;
+  ws.slideAnim = 0;
+  handMag.visible = false;
+  const model = weaponModels[ws.id];
+  if (model?.userData.slide) model.userData.slide.position.z = model.userData.slideZ;
+}
+
+function spawnDroppedMag(id, pos, quat) {
+  while (magBodies.length >= 8) disposeMagBody(0);
+  const mesh = createMagazineModel(id);
+  mesh.position.copy(pos);
+  mesh.quaternion.copy(quat);
+  scene.add(mesh);
+  magBodies.push({
+    mesh,
+    pos: pos.clone(),
+    quat: quat.clone(),
+    vel: new THREE.Vector3(rand(-0.22, 0.22), -0.35, rand(-0.22, 0.22)),
+    spin: new THREE.Vector3(rand(-5, 5), rand(-5, 5), rand(-5, 5)),
+    rest: false,
+    restT: 0,
+    life: 0,
+    grounded: false,
+  });
+}
+
+function disposeMagBody(index) {
+  const b = magBodies[index];
+  if (!b) return;
+  magBodies.splice(index, 1);
+  scene.remove(b.mesh);
+  b.mesh.traverse((o) => {
+    if (o.isMesh) o.geometry?.dispose();
+  });
+}
+
+function magOverlaps(b, c) {
+  return b.pos.x + MAG_RADIUS > c.min.x && b.pos.x - MAG_RADIUS < c.max.x &&
+    b.pos.y + MAG_HALF > c.min.y && b.pos.y - MAG_HALF < c.max.y &&
+    b.pos.z + MAG_RADIUS > c.min.z && b.pos.z - MAG_RADIUS < c.max.z;
+}
+
+/** Один подшаг физики магазина: гравитация, AABB-коллизии, пол, вращение. */
+function stepMagBody(b, dt) {
+  b.vel.y -= 9.8 * dt;
+  b.pos.x += b.vel.x * dt;
+  b.pos.y += b.vel.y * dt;
+  b.pos.z += b.vel.z * dt;
+
+  const B = world.bounds;
+  if (b.pos.x < B.minX + MAG_RADIUS) { b.pos.x = B.minX + MAG_RADIUS; b.vel.x = Math.abs(b.vel.x) * 0.25; }
+  if (b.pos.x > B.maxX - MAG_RADIUS) { b.pos.x = B.maxX - MAG_RADIUS; b.vel.x = -Math.abs(b.vel.x) * 0.25; }
+  if (b.pos.z < B.minZ + MAG_RADIUS) { b.pos.z = B.minZ + MAG_RADIUS; b.vel.z = Math.abs(b.vel.z) * 0.25; }
+  if (b.pos.z > B.maxZ - MAG_RADIUS) { b.pos.z = B.maxZ - MAG_RADIUS; b.vel.z = -Math.abs(b.vel.z) * 0.25; }
+
+  // Выталкиваем по оси наименьшего проникновения — магазин не проходит сквозь стены и ящики.
+  for (let i = 0; i < world.colliders.length; i++) {
+    const c = world.colliders[i];
+    if (!magOverlaps(b, c)) continue;
+    const pxp = c.max.x - (b.pos.x - MAG_RADIUS);
+    const pxn = (b.pos.x + MAG_RADIUS) - c.min.x;
+    const pyp = c.max.y - (b.pos.y - MAG_HALF);
+    const pyn = (b.pos.y + MAG_HALF) - c.min.y;
+    const pzp = c.max.z - (b.pos.z - MAG_RADIUS);
+    const pzn = (b.pos.z + MAG_RADIUS) - c.min.z;
+    let min = pyp, axis = 'y+';
+    if (pxp < min) { min = pxp; axis = 'x+'; }
+    if (pxn < min) { min = pxn; axis = 'x-'; }
+    if (pyn < min) { min = pyn; axis = 'y-'; }
+    if (pzp < min) { min = pzp; axis = 'z+'; }
+    if (pzn < min) { min = pzn; axis = 'z-'; }
+
+    if (axis === 'x+') { b.pos.x = c.max.x + MAG_RADIUS; b.vel.x = Math.abs(b.vel.x) * 0.2; }
+    else if (axis === 'x-') { b.pos.x = c.min.x - MAG_RADIUS; b.vel.x = -Math.abs(b.vel.x) * 0.2; }
+    else if (axis === 'y+') {
+      b.pos.y = c.max.y + MAG_HALF;
+      if (b.vel.y < -0.4) audio.magDrop();
+      b.vel.y = 0;
+      b.grounded = true;
+    } else if (axis === 'y-') { b.pos.y = c.min.y - MAG_HALF; b.vel.y = -Math.abs(b.vel.y) * 0.2; }
+    else if (axis === 'z+') { b.pos.z = c.max.z + MAG_RADIUS; b.vel.z = Math.abs(b.vel.z) * 0.2; }
+    else { b.pos.z = c.min.z - MAG_RADIUS; b.vel.z = -Math.abs(b.vel.z) * 0.2; }
+  }
+
+  // Пол и крыши: магазин не проваливается сквозь низкие объекты.
+  const support = world.supportHeight(b.pos.x, b.pos.z, MAG_RADIUS, b.pos.y - MAG_HALF, 0.7);
+  if (b.pos.y - MAG_HALF <= support + 0.002) {
+    if (b.vel.y < -0.6 && !b.grounded) audio.magDrop();
+    b.pos.y = support + MAG_HALF;
+    b.vel.y = 0;
+    b.grounded = true;
+  }
+  if (b.pos.y < MAG_HALF) {
+    b.pos.y = MAG_HALF;
+    b.vel.y = 0;
+    b.grounded = true;
+  }
+
+  if (b.grounded) {
+    b.vel.x *= 1 - Math.min(1, 7 * dt);
+    b.vel.z *= 1 - Math.min(1, 7 * dt);
+    b.spin.multiplyScalar(1 - Math.min(1, 4 * dt));
+    if (Math.hypot(b.vel.x, b.vel.z) < 0.06) b.restT += dt;
+    else b.restT = 0;
+    if (b.restT > 0.25) b.rest = true;
+  }
+
+  if (!b.rest) {
+    const ang = b.spin.length();
+    if (ang > 0.001) {
+      _spinAxis.copy(b.spin).multiplyScalar(1 / ang);
+      _spinQ.setFromAxisAngle(_spinAxis, ang * dt);
+      b.quat.premultiply(_spinQ).normalize();
+    }
+  }
+}
+
+function updateMagPhysics(dt) {
+  if (!magBodies.length) return;
+  const steps = clamp(Math.ceil(dt / 0.008), 1, 6);
+  const sdt = dt / steps;
+  for (let i = magBodies.length - 1; i >= 0; i--) {
+    const b = magBodies[i];
+    b.life += dt;
+    if (b.life > 45) { disposeMagBody(i); continue; }
+    if (!b.rest) {
+      for (let s = 0; s < steps; s++) stepMagBody(b, sdt);
+    }
+    b.mesh.position.copy(b.pos);
+    b.mesh.quaternion.copy(b.quat);
+  }
+}
+
+function clearDroppedMags() {
+  while (magBodies.length) disposeMagBody(0);
+}
+
+function reloadWeaponStart() {
+  const ws = activeWeapon();
+  if (!ws || !player.alive || ws.def.melee) return;
+
+  // A при затворе сзади — передёргиваем затвор.
+  if (ws.reloadStage === 'rack') { rackWeapon(); return; }
+  if (ws.reloadStage !== 'idle' || ws.reloading || ws.manualReload) return;
+
+  if (ws.ammo >= ws.mag) { audio.click(); return; }
+  if (ws.reserve <= 0) { audio.dryFire(); notify('Нет запасных патронов'); return; }
+
+  const model = activeModel();
+  model.updateWorldMatrix(true, false);
+  model.userData.magWell.getWorldPosition(_magWellPos);
+  model.getWorldQuaternion(_ctrlQ);
+  spawnDroppedMag(ws.id, _magWellPos, _ctrlQ);
+
+  ws.ammo = 0;
+  ws.emptyClicked = false;
+  ws.cooldown = 0;
+  ws.manualReload = true;
+  ws.reloadStage = 'drop';
+  ws.stageT = 0.32;
+  audio.magOut();
+  notify('Магазин выпал · возьмите новый с пояса', 2600);
+  syncHUD(true);
+}
+
+function leftHandWorld(out = new THREE.Vector3()) {
+  return controllerL.getWorldPosition(out);
+}
+
+function isLeftHandNearBelt() {
+  const ws = activeWeapon();
+  const model = beltModels[ws.id];
+  if (!model) return false;
+  model.getWorldPosition(_beltPos);
+  leftHandWorld(_handPos);
+  return _handPos.distanceTo(_beltPos) < 0.34;
+}
+
+function grabBeltMag() {
+  const ws = activeWeapon();
+  if (!ws || !player.alive || ws.reloadStage !== 'belt') return false;
+  ws.reloadStage = 'hand';
+  ws.stageT = 0;
+  audio.click();
+  notify('Магазин в левой руке · вставьте в оружие', 2400);
+  syncHUD(true);
+  return true;
+}
+
+function insertMagazine() {
+  const ws = activeWeapon();
+  if (!ws || ws.reloadStage !== 'hand') return;
+  const take = Math.min(ws.mag, ws.reserve);
+  if (take <= 0) {
+    ws.reloadStage = 'belt';
+    notify('Нет патронов');
+    return;
+  }
+  ws.ammo = take;
+  ws.reserve -= take;
+  ws.emptyClicked = false;
+  audio.magIn();
+  handMag.visible = false;
+
+  if (ws.slideLocked) {
+    ws.reloadStage = 'rack';
+    ws.stageT = 0;
+    notify('Затвор сзади · передёрните (A / левый trigger)', 3000);
+  } else {
+    ws.reloadStage = 'idle';
+    ws.manualReload = false;
+    ws.cooldown = 0;
+    notify('Магазин вставлен · оружие готово', 1600);
+  }
+  syncHUD(true);
+}
+
+function rackWeapon() {
+  const ws = activeWeapon();
+  if (!ws || !player.alive || ws.reloadStage !== 'rack') return;
+  ws.reloadStage = 'racking';
+  ws.stageT = ws.rackDur;
+  audio.rack();
+  notify('Передёргиваем затвор…', 1200);
+  syncHUD(true);
+}
+
+function finishRack() {
+  const ws = activeWeapon();
+  if (!ws) return;
+  ws.slideLocked = false;
+  ws.slideAnim = 0;
+  ws.reloadStage = 'idle';
+  ws.manualReload = false;
+  ws.cooldown = 0;
+  const model = weaponModels[ws.id];
+  if (model?.userData.slide) model.userData.slide.position.z = model.userData.slideZ;
+  notify('Затвор передёрнут · оружие готово', 1600);
+  syncHUD(true);
+}
+
+function updateManualReload(dt) {
+  const ws = activeWeapon();
+
+  if (ws.reloadStage === 'drop') {
+    ws.stageT -= dt;
+    if (ws.stageT <= 0) {
+      ws.reloadStage = 'belt';
+      notify('Возьмите магазин с пояса левой рукой', 2600);
+    }
+  } else if (ws.reloadStage === 'hand') {
+    leftHandWorld(handMag.position);
+    controllerL.getWorldQuaternion(handMag.quaternion);
+    handMag.translateY(-0.035);
+
+    magWellWorld(_magWellPos);
+    if (handMag.position.distanceTo(_magWellPos) < 0.28) insertMagazine();
+  } else if (ws.reloadStage === 'racking') {
+    ws.stageT -= dt;
+    if (ws.stageT <= 0) finishRack();
+  }
+}
+
 function dryFire(ws) {
   if (ws.emptyClicked) return;
   ws.emptyClicked = true;
   audio.dryFire();
-  if (ws.reserve > 0) ws.startReload();
+  if (state.inVR) {
+    notify(ws.reserve > 0 ? 'Пусто · A — ручная перезарядка' : 'Патроны кончились', 1600);
+  } else if (ws.reserve > 0) {
+    ws.startReload();
+  }
 }
 
 /* ================================================================== */
@@ -327,18 +697,20 @@ function notify(text, ms = 2200) {
 function syncHUD(force = false) {
   const ws = activeWeapon();
   const melee = !!ws.def.melee;
+  const reloading = ws.reloading || ws.manualReload;
+  const hint = reloadHint(ws);
   const aliveEnemies = bots.reduce((n, b) => n + (b.alive ? 1 : 0), 0);
-  const sig = [player.hp, player.armor, ws.id, ws.ammo, ws.reserve, ws.reloading ? 1 : 0,
-    state.kills, state.deaths, aliveEnemies].join('|');
+  const sig = [player.hp, player.armor, ws.id, ws.ammo, ws.reserve, reloading ? 1 : 0,
+    ws.reloadStage, hint, state.kills, state.deaths, aliveEnemies].join('|');
   if (!force && sig === hudSig) return;
   hudSig = sig;
   hud.setHealth(player.hp, player.armor);
-  hud.setAmmo(ws.def.name, melee ? '∞' : ws.ammo, melee ? '' : ws.reserve, ws.reloading);
+  hud.setAmmo(ws.def.name, melee ? '∞' : ws.ammo, melee ? '' : ws.reserve, reloading);
   hud.setScore(state.kills, state.deaths, aliveEnemies);
   wrist.update(0, {
     name: ws.def.name, ammo: melee ? '∞' : ws.ammo, reserve: melee ? '' : ws.reserve,
-    melee, hp: player.hp, armor: player.armor, reloading: ws.reloading,
-    kills: state.kills, deaths: state.deaths,
+    melee, hp: player.hp, armor: player.armor, reloading,
+    hint, kills: state.kills, deaths: state.deaths,
   });
 }
 
@@ -492,7 +864,7 @@ function hitBotResult(bot, dmg, head, point) {
 function tryShoot() {
   const ws = activeWeapon();
   if (!ws || !player.alive || menu3d.visible) return;
-  if (ws.reloading) return;
+  if (ws.manualReload || ws.reloading) return;
 
   const def = ws.def;
   if (def.melee) { meleeAttack(); return; }
@@ -511,7 +883,7 @@ function tryShoot() {
     .normalize();
 
   ws.fire();
-  if (state.dev.infammo) { ws.ammo = ws.mag; ws.reserve = def.reserve; }
+  if (state.dev.infammo) { ws.ammo = ws.mag; ws.reserve = def.reserve; ws.slideLocked = false; }
 
   // вспышка и звук
   const model = activeModel();
@@ -860,18 +1232,21 @@ function updateRig(dt) {
   // анимация оружия
   const ws = activeWeapon();
   const rp = ws.reloading ? Math.sin(ws.reloadProgress * Math.PI) : 0;
+  const manual = ws.manualReload ? 1 : 0;
   const bob = state.inVR ? 0 : Math.hypot(player.vel.x, player.vel.z);
   const t = performance.now() * 0.001;
   weaponAnim.position.set(
     Math.sin(t * 1.6) * 0.0035 + Math.sin(player.stepPhase) * 0.007 * Math.min(1, bob / 3) - swing * 0.03,
-    Math.sin(t * 2.1) * 0.003 - rp * 0.13 - swing * 0.015,
+    Math.sin(t * 2.1) * 0.003 - rp * 0.13 - swing * 0.015 - manual * 0.03,
     -weaponKick * 0.02 + swing * 0.05
   );
   weaponAnim.rotation.set(
-    rp * 0.75 - weaponKick * 0.09 - swing * 0.55,
+    rp * 0.75 - weaponKick * 0.09 - swing * 0.55 + manual * 0.12,
     Math.sin(t * 0.9) * 0.006 + swing * 0.85,
     Math.sin(player.stepPhase) * 0.008 * Math.min(1, bob / 3) + rp * 0.18 + swing * 0.35
   );
+
+  updateReloadVisuals();
 }
 
 /* ================================================================== */
@@ -902,8 +1277,12 @@ function updateGame(dt) {
     if (state.dev.infammo) {
       ws.ammo = ws.mag;
       ws.reserve = ws.def.reserve;
+      ws.slideLocked = false;
     }
   }
+
+  updateManualReload(gdt);
+  updateMagPhysics(gdt);
 
   if (!state.inVR && shotHeld && activeWeapon().def.auto) tryShoot();
   if (state.inVR && vrTriggerHeld && activeWeapon().def.auto) tryShoot();
@@ -1046,6 +1425,8 @@ function updateXRInput() {
 
   const trigger = btn(gpR, 0);
   const triggerEdge = edge('trigger', trigger);
+  const triggerL = btn(gpL, 0);
+  const triggerLEdge = edge('triggerL', triggerL);
   vrTriggerHeld = trigger;
 
   if (menu3d.visible) {
@@ -1072,6 +1453,11 @@ function updateXRInput() {
     if (triggerEdge) menu3d.click();
   } else if (sim) {
     if (triggerEdge && !activeWeapon().def.auto) tryShoot();
+    if (triggerLEdge) {
+      const ws = activeWeapon();
+      if (ws.reloadStage === 'rack') rackWeapon();
+      else if (ws.reloadStage === 'belt' && isLeftHandNearBelt()) grabBeltMag();
+    }
   }
 
   if (edge('bB', btn(gpR, 5))) {
@@ -1079,7 +1465,7 @@ function updateXRInput() {
     if (menu3d.visible) menu3d.close();
     else menu3d.open('main');
   }
-  if (edge('bA', btn(gpR, 4)) && !menu3d.visible && sim) reloadWeapon();
+  if (edge('bA', btn(gpR, 4)) && !menu3d.visible && sim) reloadWeaponStart();
   if (edge('bX', btn(gpL, 4)) && !menu3d.visible && sim) {
     cycleWeapon(1);
   }
@@ -1180,6 +1566,8 @@ function resetPlayer() {
     arsenal[id].refill();
     arsenal[id].emptyClicked = false;
   }
+  clearDroppedMags();
+  handMag.visible = false;
   state.active = 'p2000';
   for (const k in weaponModels) weaponModels[k].visible = k === state.active;
   state.kills = 0;
@@ -1513,7 +1901,9 @@ function frame() {
     const melee = !!ws.def.melee;
     wrist.update(dt, {
       name: ws.def.name, ammo: melee ? '∞' : ws.ammo, reserve: melee ? '' : ws.reserve,
-      melee, hp: player.hp, armor: player.armor, reloading: ws.reloading,
+      melee, hp: player.hp, armor: player.armor,
+      reloading: ws.reloading || ws.manualReload,
+      hint: reloadHint(ws),
       kills: state.kills, deaths: state.deaths,
     });
   }
@@ -1599,6 +1989,27 @@ window.__game = {
   heal: healPlayer,
   shoot: tryShoot,
   respawn: respawnPlayer,
+  reload: {
+    start: reloadWeaponStart,
+    grab: grabBeltMag,
+    insert: insertMagazine,
+    rack: rackWeapon,
+    cancel: () => cancelManualReload(activeWeapon()),
+    stage: () => activeWeapon().reloadStage,
+    hint: () => reloadHint(activeWeapon()),
+    mags: () => magBodies.length,
+    bodies: magBodies,
+    belt: beltModels,
+    hand: handModels,
+    nearBelt: isLeftHandNearBelt,
+    tickInput: () => updateXRInput(),
+    dropAt: (x, y, z, id = 'ak47') =>
+      spawnDroppedMag(id, new THREE.Vector3(x, y, z), new THREE.Quaternion()),
+    step: (dt = 0.016, n = 1) => {
+      for (let i = 0; i < n; i++) { updateManualReload(dt); updateMagPhysics(dt); }
+    },
+    resetVisuals: updateReloadVisuals,
+  },
   start: startFlat,
   stop: exitToMenu,
   get running() { return state.started && !state.paused && !menu3d.visible; },

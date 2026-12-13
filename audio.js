@@ -145,6 +145,38 @@ export class AudioFX {
     osc.start(t + 0.05); osc.stop(t + 0.14);
   }
 
+  /** Магазин выщелкнулся и падает. */
+  magOut() {
+    if (!this.ensure()) return;
+    this._noise(0.05, { freq: 1200, q: 2.4, gain: 0.26 });
+    this._tone(300, 0.08, { type: 'square', gain: 0.07, slideTo: 160 });
+  }
+
+  /** Магазин вставлен в шахту. */
+  magIn() {
+    if (!this.ensure()) return;
+    this._noise(0.045, { freq: 1700, q: 2.2, gain: 0.28 });
+    this._tone(520, 0.06, { type: 'square', gain: 0.09, slideTo: 300 });
+    setTimeout(() => this._noise(0.04, { freq: 950, q: 2.6, gain: 0.22 }), 55);
+  }
+
+  /** Магазин упал на пол/ящик. */
+  magDrop() {
+    if (!this.ensure()) return;
+    this._noise(0.07, { freq: 620, q: 1.3, gain: 0.14 });
+    this._tone(190, 0.07, { type: 'triangle', gain: 0.05, slideTo: 120 });
+  }
+
+  /** Передёргивание затвора: два металлических щелчка. */
+  rack() {
+    if (!this.ensure()) return;
+    this._noise(0.07, { freq: 1500, q: 2.2, gain: 0.28 });
+    setTimeout(() => {
+      this._noise(0.055, { freq: 2400, q: 2.8, gain: 0.3 });
+      this._tone(420, 0.05, { type: 'square', gain: 0.08, slideTo: 280 });
+    }, 110);
+  }
+
   hit(head = false) {
     if (!this.ensure()) return;
     if (head) {

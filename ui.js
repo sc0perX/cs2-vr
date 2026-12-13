@@ -531,7 +531,7 @@ export class WristHUD {
     this.time += dt;
     if (this.messageT > 0) this.messageT -= dt;
 
-    const sig = [data.name, data.ammo, data.reserve, data.hp, data.armor, Math.round(data.reloading), data.kills, data.deaths, this.message, this.messageT > 0 ? 1 : 0].join('|');
+    const sig = [data.name, data.ammo, data.reserve, data.hp, data.armor, Math.round(data.reloading), data.hint || '', data.kills, data.deaths, this.message, this.messageT > 0 ? 1 : 0].join('|');
     if (sig === this.signature) return;
     this.signature = sig;
 
@@ -592,6 +592,15 @@ export class WristHUD {
       c.font = '700 19px "Segoe UI", Arial, sans-serif';
       c.textAlign = 'center';
       c.fillText(this.message, 256, 278);
+    } else if (data.hint) {
+      c.fillStyle = 'rgba(255,158,44,0.18)';
+      this.round(c, 24, 246, 464, 50, 10); c.fill();
+      c.strokeStyle = 'rgba(255,158,44,0.55)'; c.lineWidth = 2;
+      this.round(c, 24, 246, 464, 50, 10); c.stroke();
+      c.fillStyle = '#ffd27a';
+      c.font = '800 17px "Segoe UI", Arial, sans-serif';
+      c.textAlign = 'center';
+      c.fillText(data.hint, 256, 278);
     } else {
       c.fillStyle = '#5f5a52';
       c.font = '600 15px "Segoe UI", Arial, sans-serif';

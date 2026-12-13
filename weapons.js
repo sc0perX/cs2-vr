@@ -103,17 +103,27 @@ export function createWeaponModel(id) {
   g.name = 'weapon-' + id;
   let muzzleZ = -0.5;
 
+  const magParts = [];
+  let slidePart = null;
+
   if (id === 'ak47') {
     g.add(box(0.062, 0.085, 0.34, MAT.steel, 0, 0.015, -0.04));
-    g.add(box(0.05, 0.045, 0.30, MAT.dark, 0, 0.075, -0.02)); // крышка
+    slidePart = box(0.05, 0.045, 0.30, MAT.dark, 0, 0.075, -0.02); // крышка
+    g.add(slidePart);
     g.add(cyl(0.012, 0.012, 0.30, MAT.steel, 0, 0.045, -0.34));
     g.add(cyl(0.017, 0.017, 0.05, MAT.dark, 0, 0.045, -0.49)); // дуло
     g.add(box(0.055, 0.055, 0.20, MAT.wood, 0, 0.005, -0.27)); // цевьё
     g.add(box(0.05, 0.05, 0.12, MAT.wood, 0, 0.02, 0.10));
     g.add(box(0.05, 0.085, 0.24, MAT.wood, 0, 0.005, 0.27)); // приклад
     g.add(box(0.045, 0.13, 0.05, MAT.woodDark, 0, -0.075, 0.10, -0.18)); // рукоять
-    g.add(box(0.045, 0.17, 0.085, MAT.dark, 0, -0.10, 0.015, -0.32)); // магазин
-    g.add(box(0.05, 0.15, 0.07, MAT.woodDark, 0, -0.09, 0.07, -0.10)); // вторая часть магазина
+    const magA = box(0.045, 0.17, 0.085, MAT.dark, 0, -0.10, 0.015, -0.32);
+    magA.userData.magPart = true;
+    magParts.push(magA);
+    g.add(magA);
+    const magB = box(0.05, 0.15, 0.07, MAT.woodDark, 0, -0.09, 0.07, -0.10);
+    magB.userData.magPart = true;
+    magParts.push(magB);
+    g.add(magB); // вторая часть магазина
     g.add(box(0.012, 0.05, 0.02, MAT.dark, 0, 0.105, -0.42)); // мушка
     g.add(box(0.035, 0.035, 0.02, MAT.dark, 0, 0.10, 0.02)); // целик
     g.add(box(0.055, 0.02, 0.16, MAT.dark, 0, 0.06, 0.18)); // планка
@@ -137,7 +147,8 @@ export function createWeaponModel(id) {
     hand.name = 'hand';
     g.add(hand);
   } else {
-    g.add(box(0.05, 0.062, 0.24, MAT.glock, 0, 0.025, -0.06)); // затвор
+    slidePart = box(0.05, 0.062, 0.24, MAT.glock, 0, 0.025, -0.06); // затвор
+    g.add(slidePart);
     g.add(box(0.047, 0.05, 0.20, MAT.dark, 0, -0.01, -0.05)); // рамка
     g.add(cyl(0.010, 0.010, 0.10, MAT.steel, 0, 0.025, -0.20));
     g.add(box(0.048, 0.15, 0.07, MAT.glock, 0, -0.085, 0.06, -0.16)); // рукоять
@@ -156,7 +167,36 @@ export function createWeaponModel(id) {
   g.add(muzzle);
   g.userData.muzzle = muzzle;
   g.userData.def = WEAPON_DEFS[id];
+  g.userData.magParts = magParts;
+  g.userData.slide = slidePart;
+  g.userData.slideZ = slidePart ? slidePart.position.z : 0;
 
+  // точка, откуда выпадает магазин и куда вставляется новый
+  const well = new THREE.Object3D();
+  well.position.set(0, id === 'ak47' ? -0.185 : -0.165, id === 'ak47' ? 0.04 : 0.075);
+  g.add(well);
+  g.userData.magWell = well;
+
+  g.traverse((o) => {
+    if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
+  });
+  return g;
+}
+
+/** Отдельная модель магазина для выпадения / руки / пояса. */
+export function createMagazineModel(id) {
+  const g = new THREE.Group();
+  g.name = 'magazine-' + id;
+  if (id === 'ak47') {
+    g.add(box(0.048, 0.17, 0.085, MAT.dark, 0, 0, 0, -0.28));
+    g.add(box(0.048, 0.075, 0.085, MAT.dark, 0, -0.108, -0.014, -0.5));
+    g.add(box(0.053, 0.018, 0.09, MAT.steel, 0, 0.086, 0));
+    g.add(box(0.03, 0.024, 0.028, MAT.brass, 0, 0.104, -0.024));
+  } else {
+    g.add(box(0.036, 0.148, 0.06, MAT.glock, 0, 0, 0, -0.16));
+    g.add(box(0.043, 0.013, 0.067, MAT.dark, 0, -0.08, 0.011));
+    g.add(box(0.026, 0.022, 0.026, MAT.brass, 0, 0.084, -0.018));
+  }
   g.traverse((o) => {
     if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
   });
@@ -175,6 +215,16 @@ export class WeaponState {
     this.reloadT = 0;
     this.reloaded = false;
     this.emptyClicked = false;
+    this.manualReload = false;
+
+    // Ручная перезарядка (VR): idle → drop → belt → hand → rack → idle
+    this.reloadStage = 'idle';
+    this.stageT = 0;
+    this.rackDur = 0.42;
+    this.slideAnim = 0;
+
+    // последний патрон израсходован — затвор остался сзади
+    this.slideLocked = false;
   }
 
   get mag() { return this.def.mag; }
@@ -193,24 +243,27 @@ export class WeaponState {
         this.ammo += take;
         this.reserve -= take;
         this.reloaded = true;
+        this.slideLocked = false;
       }
     }
   }
 
   canFire() {
-    return !this.reloading && this.cooldown <= 0 && this.ammo > 0;
+    return !this.reloading && !this.manualReload && !this.slideLocked &&
+      this.cooldown <= 0 && this.ammo > 0;
   }
 
   fire() {
     if (!this.canFire()) return false;
     this.ammo--;
+    if (this.ammo <= 0) this.slideLocked = true;
     this.cooldown = 60 / this.def.rpm;
     this.heat = Math.min(this.def.spreadMax, this.heat + this.def.spreadPerShot);
     return true;
   }
 
   startReload() {
-    if (this.reloading || this.ammo >= this.mag || this.reserve <= 0) return false;
+    if (this.reloading || this.manualReload || this.ammo >= this.mag || this.reserve <= 0) return false;
     this.reloading = true;
     this.reloadT = this.def.reloadTime;
     return true;
@@ -226,5 +279,11 @@ export class WeaponState {
     this.reloading = false;
     this.reloadT = 0;
     this.cooldown = 0;
+    this.manualReload = false;
+    this.reloadStage = 'idle';
+    this.stageT = 0;
+    this.slideAnim = 0;
+    this.emptyClicked = false;
+    this.slideLocked = false;
   }
 }
